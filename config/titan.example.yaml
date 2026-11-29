@@ -1,5 +1,5 @@
 project:
-  name: ARES
+  name: TITAN
   environment: lab
 
 proxmox:
@@ -9,6 +9,7 @@ proxmox:
   wan_bridge: vmbr0
   vlan_bridge: vmbr1
   verify_ssl: true
+  ca_cert: null
 
 network:
   default_deny: true

@@ -54,3 +54,4 @@ temp/
 
 # Local TITAN configuration
 /config/titan.yaml
+/certificates/

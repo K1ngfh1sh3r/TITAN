@@ -30,6 +30,7 @@ class ProxmoxConfig(BaseModel):
     wan_bridge: str = "vmbr0"
     vlan_bridge: str = "vmbr1"
     verify_ssl: bool = True
+    ca_cert: Path | None = None
 
 
 class VLANConfig(BaseModel):
@@ -73,13 +74,33 @@ class TITANConfig(BaseModel):
 def load_config(path: Path) -> TITANConfig:
     """Load and validate a TITAN YAML configuration."""
 
-    if not path.is_file():
-        raise FileNotFoundError(f"Configuration file not found: {path}")
+    config_path = path.expanduser().resolve()
 
-    with path.open("r", encoding="utf-8") as config_file:
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Configuration file not found: {config_path}")
+
+    with config_path.open("r", encoding="utf-8") as config_file:
         raw_config: Any = yaml.safe_load(config_file)
 
     if not isinstance(raw_config, dict):
         raise ValueError("Configuration must contain a YAML mapping")
+
+    proxmox_config = raw_config.get("proxmox")
+
+    if isinstance(proxmox_config, dict):
+        ca_cert = proxmox_config.get("ca_cert")
+
+        if ca_cert is not None:
+            cert_path = Path(ca_cert).expanduser()
+
+            if not cert_path.is_absolute():
+                cert_path = config_path.parent / cert_path
+
+            cert_path = cert_path.resolve()
+
+            if not cert_path.is_file():
+                raise FileNotFoundError(f"Proxmox CA certificate not found: {cert_path}")
+
+            proxmox_config["ca_cert"] = cert_path
 
     return TITANConfig.model_validate(raw_config)

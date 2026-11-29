@@ -1,5 +1,6 @@
 """TITAN command-line interface."""
 
+import os
 import shutil
 from pathlib import Path
 from typing import Annotated
@@ -8,14 +9,27 @@ import typer
 import yaml
 from pydantic import ValidationError
 from rich.console import Console
+from rich.table import Table
 
 from titan.core.config import load_config
+from titan.providers.proxmox.client import (
+    ProxmoxClient,
+    ProxmoxError,
+)
 
 app = typer.Typer(
     name="titan",
     help="Infrastructure Automation & Orchestration Platform",
     no_args_is_help=True,
 )
+
+proxmox_app = typer.Typer(
+    name="proxmox",
+    help="Manage the Proxmox VE provider.",
+    no_args_is_help=True,
+)
+
+app.add_typer(proxmox_app, name="proxmox")
 
 console = Console()
 
@@ -96,3 +110,67 @@ def validate(
     console.print(f"Project: {config.project.name}")
     console.print(f"Environment: {config.project.environment}")
     console.print(f"VLANs configured: {len(config.network.vlans)}")
+
+
+@proxmox_app.command("status")
+def proxmox_status(
+    config_path: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path of the TITAN configuration file.",
+        ),
+    ] = Path("config/titan.yaml"),
+) -> None:
+    """Check Proxmox API connectivity and display cluster information."""
+
+    token_id = os.getenv("TITAN_PROXMOX_TOKEN_ID")
+    token_secret = os.getenv("TITAN_PROXMOX_TOKEN_SECRET")
+
+    if not token_id or not token_secret:
+        console.print("[red]Proxmox API credentials are missing.[/red]")
+        console.print("Set TITAN_PROXMOX_TOKEN_ID and TITAN_PROXMOX_TOKEN_SECRET.")
+        raise typer.Exit(code=1)
+
+    try:
+        config = load_config(config_path)
+
+        with ProxmoxClient(
+            config=config.proxmox,
+            token_id=token_id,
+            token_secret=token_secret,
+        ) as client:
+            version_info = client.get_version()
+            nodes = client.get_nodes()
+
+    except FileNotFoundError:
+        console.print(f"[red]Configuration file not found:[/red] {config_path}")
+        raise typer.Exit(code=1) from None
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        console.print("[red]Configuration validation failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        console.print(f"[red]Unable to read configuration:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    except ProxmoxError as exc:
+        console.print(f"[red]Proxmox connection failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print("[green]Proxmox API connection successful.[/green]")
+    console.print(f"Endpoint: {config.proxmox.endpoint}")
+    console.print(f"Version: {version_info.get('version', 'unknown')}")
+    console.print(f"Configured node: {config.proxmox.node}")
+
+    table = Table(title="Proxmox nodes")
+    table.add_column("Node")
+    table.add_column("Status")
+
+    for node in nodes:
+        table.add_row(
+            str(node.get("node", "unknown")),
+            str(node.get("status", "unknown")),
+        )
+
+    console.print(table)

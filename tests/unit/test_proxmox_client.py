@@ -88,6 +88,28 @@ def test_empty_credentials_are_rejected() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("token_id", "token_secret"),
+    [
+        (" titan@pve!automation", "test-secret"),
+        ("titan@pve!automation ", "test-secret"),
+        ("titan@pve!automation", " test-secret"),
+        ("titan@pve!automation", "test-secret "),
+    ],
+)
+def test_credentials_with_surrounding_whitespace_are_rejected(
+    token_id: str,
+    token_secret: str,
+) -> None:
+    with pytest.raises(ValueError, match="surrounding whitespace"):
+        ProxmoxClient(
+            config=CONFIG,
+            token_id=token_id,
+            token_secret=token_secret,
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"data": {}})),
+        )
+
+
 def test_timeout_error_is_handled() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("Request timed out", request=request)

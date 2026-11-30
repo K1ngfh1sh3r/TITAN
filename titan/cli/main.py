@@ -143,6 +143,11 @@ def proxmox_status(
         ) as client:
             version_info = client.get_version()
             nodes = client.get_nodes()
+        if not any(node.get("node") == config.proxmox.node for node in nodes):
+            console.print(
+                f"[red]Configured Proxmox node not found in cluster: {config.proxmox.node}[/red]"
+            )
+            raise typer.Exit(code=1)
 
     except FileNotFoundError:
         console.print(f"[red]Configuration file not found:[/red] {config_path}")

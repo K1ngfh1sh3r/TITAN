@@ -122,3 +122,48 @@ network:
 
     with pytest.raises(FileNotFoundError, match="CA certificate not found"):
         load_config(config_file)
+
+
+def test_proxmox_http_endpoint_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="must use HTTPS"):
+        TITANConfig.model_validate(
+            {
+                "project": {"name": "TITAN"},
+                "proxmox": {
+                    "endpoint": "http://localhost:8006",
+                    "node": "pve",
+                    "storage": "local-lvm",
+                },
+                "network": {"vlans": []},
+            }
+        )
+
+
+def test_overlapping_vlan_subnets_are_rejected() -> None:
+    with pytest.raises(ValidationError, match="VLAN subnets overlap"):
+        TITANConfig.model_validate(
+            {
+                "project": {"name": "TITAN"},
+                "proxmox": {
+                    "endpoint": "https://localhost:8006",
+                    "node": "pve",
+                    "storage": "local-lvm",
+                },
+                "network": {
+                    "vlans": [
+                        {
+                            "id": 10,
+                            "name": "MANAGEMENT",
+                            "subnet": "10.20.10.0/24",
+                            "purpose": "Administration",
+                        },
+                        {
+                            "id": 20,
+                            "name": "DEVELOPMENT",
+                            "subnet": "10.20.10.128/25",
+                            "purpose": "Development",
+                        },
+                    ]
+                },
+            }
+        )

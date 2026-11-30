@@ -63,8 +63,16 @@ class ProxmoxClient:
         timeout: float = 10.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        if not token_id.strip() or not token_secret.strip():
-            raise ValueError("Proxmox API token ID and secret are required")
+        if (
+            not token_id
+            or not token_secret
+            or token_id != token_id.strip()
+            or token_secret != token_secret.strip()
+        ):
+            raise ValueError(
+                "Proxmox API token ID and secret must be non-empty "
+                "and must not contain surrounding whitespace"
+            )
 
         if config.ca_cert is not None and not config.verify_ssl:
             raise ValueError("A custom CA certificate requires TLS verification")

@@ -32,6 +32,15 @@ class ProxmoxConfig(BaseModel):
     verify_ssl: bool = True
     ca_cert: Path | None = None
 
+    @field_validator("endpoint")
+    @classmethod
+    def validate_https_endpoint(cls, endpoint: AnyHttpUrl) -> AnyHttpUrl:
+        """Require HTTPS for Proxmox API communication."""
+        if endpoint.scheme != "https":
+            raise ValueError("Proxmox endpoint must use HTTPS")
+
+        return endpoint
+
 
 class VLANConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -51,6 +60,7 @@ class NetworkConfig(BaseModel):
     @field_validator("vlans")
     @classmethod
     def validate_unique_vlans(cls, vlans: list[VLANConfig]) -> list[VLANConfig]:
+        """Validate VLAN IDs, names and subnet separation."""
         ids = [vlan.id for vlan in vlans]
         names = [vlan.name for vlan in vlans]
 
@@ -59,6 +69,17 @@ class NetworkConfig(BaseModel):
 
         if len(names) != len(set(names)):
             raise ValueError("Duplicate VLAN names are not allowed")
+
+        for index, vlan in enumerate(vlans):
+            for other in vlans[index + 1 :]:
+                if vlan.subnet.version == other.subnet.version and vlan.subnet.overlaps(
+                    other.subnet
+                ):
+                    raise ValueError(
+                        f"VLAN subnets overlap: "
+                        f"{vlan.name} ({vlan.subnet}) and "
+                        f"{other.name} ({other.subnet})"
+                    )
 
         return vlans
 

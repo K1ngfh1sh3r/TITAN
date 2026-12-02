@@ -12,10 +12,9 @@ from rich.console import Console
 from rich.table import Table
 
 from titan.core.config import load_config
-from titan.providers.proxmox.client import (
-    ProxmoxClient,
-    ProxmoxError,
-)
+from titan.modules.virtualization.preflight import build_proxmox_preflight
+from titan.orchestrator import StepStatus
+from titan.providers.proxmox.client import ProxmoxClient
 
 app = typer.Typer(
     name="titan",
@@ -141,13 +140,29 @@ def proxmox_status(
             token_id=token_id,
             token_secret=token_secret,
         ) as client:
-            version_info = client.get_version()
-            nodes = client.get_nodes()
-        if not any(node.get("node") == config.proxmox.node for node in nodes):
-            console.print(
-                f"[red]Configured Proxmox node not found in cluster: {config.proxmox.node}[/red]"
+            workflow = build_proxmox_preflight(
+                client=client,
+                node_name=config.proxmox.node,
             )
+            report = workflow.run()
+
+        if report.failed:
+            failed_step = next(
+                name
+                for name, result in report.results.items()
+		if result.status == StepStatus.FAILED
+            )
+            error = report.results[failed_step].error or "Unknown error"
+
+            if failed_step == "validate_node":
+                console.print(f"[red]{error.removeprefix('ValueError: ')}[/red]")
+            else:
+                console.print(f"[red]Proxmox connection failed:[/red] {error}")
+
             raise typer.Exit(code=1)
+
+        version_info = report.results["connect"].output
+        nodes = report.results["inspect_cluster"].output
 
     except FileNotFoundError:
         console.print(f"[red]Configuration file not found:[/red] {config_path}")
@@ -158,9 +173,6 @@ def proxmox_status(
         raise typer.Exit(code=1) from exc
     except OSError as exc:
         console.print(f"[red]Unable to read configuration:[/red] {exc}")
-        raise typer.Exit(code=1) from exc
-    except ProxmoxError as exc:
-        console.print(f"[red]Proxmox connection failed:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
     console.print("[green]Proxmox API connection successful.[/green]")

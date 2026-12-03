@@ -182,3 +182,31 @@ def test_custom_ca_requires_tls_verification(tmp_path) -> None:
             token_secret="test-secret",
             transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"data": {}})),
         )
+
+def test_get_cluster_resources() -> None:
+    resources = [
+        {"type": "node", "node": "pve", "status": "online"},
+        {"type": "qemu", "vmid": 100, "name": "test-vm"},
+        {"type": "storage", "storage": "local-lvm", "node": "pve"},
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api2/json/cluster/resources"
+        return httpx.Response(200, json={"data": resources})
+
+    with make_client(httpx.MockTransport(handler)) as client:
+        result = client.get_cluster_resources()
+
+    assert result == resources
+    assert result[0]["type"] == "node"
+    assert result[1]["type"] == "qemu"
+    assert result[2]["type"] == "storage"
+
+
+def test_get_cluster_resources_rejects_unexpected_response() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": {"resources": []}})
+
+    with make_client(httpx.MockTransport(handler)) as client:
+        with pytest.raises(ProxmoxAPIError, match="Unexpected cluster resources"):
+            client.get_cluster_resources()

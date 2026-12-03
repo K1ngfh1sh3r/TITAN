@@ -140,6 +140,13 @@ class ProxmoxClient:
             raise ProxmoxAPIError("Unexpected nodes response")
         return data
 
+    def get_cluster_resources(self) -> list[dict[str, Any]]:
+        """Return the resources available in the Proxmox cluster."""
+        data = self._get("/cluster/resources")
+        if not isinstance(data, list):
+            raise ProxmoxAPIError("Unexpected cluster resources response")
+        return data
+
     def close(self) -> None:
         """Close the underlying HTTP client."""
         self._http.close()

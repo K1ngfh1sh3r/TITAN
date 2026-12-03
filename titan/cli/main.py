@@ -14,7 +14,7 @@ from rich.table import Table
 from titan.core.config import load_config
 from titan.modules.virtualization.preflight import build_proxmox_preflight
 from titan.orchestrator import StepStatus
-from titan.providers.proxmox.client import ProxmoxClient
+from titan.providers.proxmox.client import ProxmoxClient, ProxmoxError
 
 app = typer.Typer(
     name="titan",
@@ -191,3 +191,134 @@ def proxmox_status(
         )
 
     console.print(table)
+
+@proxmox_app.command("inventory")
+def proxmox_inventory(
+    config_path: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path of the TITAN configuration file.",
+        ),
+    ] = Path("config/titan.yaml"),
+) -> None:
+    """Display the Proxmox cluster resource inventory."""
+
+    token_id = os.getenv("TITAN_PROXMOX_TOKEN_ID")
+    token_secret = os.getenv("TITAN_PROXMOX_TOKEN_SECRET")
+
+    if not token_id or not token_secret:
+        console.print("[red]Proxmox API credentials are missing.[/red]")
+        console.print("Set TITAN_PROXMOX_TOKEN_ID and TITAN_PROXMOX_TOKEN_SECRET.")
+        raise typer.Exit(code=1)
+
+    try:
+        config = load_config(config_path)
+
+        with ProxmoxClient(
+            config=config.proxmox,
+            token_id=token_id,
+            token_secret=token_secret,
+        ) as client:
+            resources = client.get_cluster_resources()
+
+    except FileNotFoundError:
+        console.print(f"[red]Configuration file not found:[/red] {config_path}")
+        raise typer.Exit(code=1) from None
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        console.print("[red]Configuration validation failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        console.print(f"[red]Unable to read configuration:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    except ProxmoxError as exc:
+        console.print(f"[red]Proxmox inventory failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    categories = (
+        ("node", "Nodes"),
+        ("qemu", "Virtual machines"),
+        ("lxc", "Containers"),
+        ("storage", "Storages"),
+    )
+
+    known_types = {resource_type for resource_type, _ in categories}
+
+    console.print("[green]Proxmox inventory retrieved successfully.[/green]")
+    console.print(f"Endpoint: {config.proxmox.endpoint}")
+    console.print(f"Total resources: {len(resources)}")
+
+    for resource_type, title in categories:
+        matching = [
+            resource
+            for resource in resources
+            if resource.get("type") == resource_type
+        ]
+
+        table = Table(title=title)
+
+        if resource_type == "node":
+            table.add_column("Node")
+            table.add_column("Status")
+
+            for resource in matching:
+                table.add_row(
+                    str(resource.get("node", "unknown")),
+                    str(resource.get("status", "unknown")),
+                )
+
+        elif resource_type in ("qemu", "lxc"):
+            table.add_column("VMID")
+            table.add_column("Name")
+            table.add_column("Status")
+
+            for resource in matching:
+                table.add_row(
+                    str(resource.get("vmid", "unknown")),
+                    str(resource.get("name", "unnamed")),
+                    str(resource.get("status", "unknown")),
+                )
+
+        else:
+            table.add_column("Storage")
+            table.add_column("Node")
+            table.add_column("Status")
+
+            for resource in matching:
+                table.add_row(
+                    str(resource.get("storage", "unknown")),
+                    str(resource.get("node", "unknown")),
+                    str(resource.get("status", "unknown")),
+                )
+
+        if matching:
+            console.print(table)
+        else:
+            console.print(f"[dim]No {title.lower()} found.[/dim]")
+
+    unknown_resources = [
+        resource
+        for resource in resources
+        if resource.get("type") not in known_types
+    ]
+
+    if unknown_resources:
+        table = Table(title="Other resources")
+        table.add_column("Type")
+        table.add_column("ID")
+        table.add_column("Name")
+        table.add_column("Node")
+        table.add_column("Status")
+
+        for resource in unknown_resources:
+            table.add_row(
+                str(resource.get("type", "unknown")),
+                str(resource.get("vmid", resource.get("storage", "unknown"))),
+                str(resource.get("name", "unnamed")),
+                str(resource.get("node", "unknown")),
+                str(resource.get("status", "unknown")),
+            )
+
+        console.print(table)

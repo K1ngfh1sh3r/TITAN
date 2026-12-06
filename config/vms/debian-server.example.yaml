@@ -1,0 +1,12 @@
+vmid: 200
+name: debian-server
+template_vmid: 9000
+cores: 2
+memory_mb: 2048
+disk_gb: 20
+storage: local-lvm
+bridge: vmbr1
+ciuser: titanadmin
+ssh_public_key: REPLACE_WITH_YOUR_SSH_PUBLIC_KEY
+vlan_id: 40
+ip_mode: dhcp

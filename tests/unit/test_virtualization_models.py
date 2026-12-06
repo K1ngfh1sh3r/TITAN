@@ -7,9 +7,9 @@ from titan.modules.virtualization.models import VMProvisioningSpec
 
 
 def make_spec(**overrides: object) -> VMProvisioningSpec:
-    """Build a valid VM provisioning specification."""
+    """Build a valid VM provisioning specification for tests."""
     values: dict[str, object] = {
-        "vmid": 200,
+        "vmid": 103,
         "name": "titan-test-vm",
         "template_vmid": 9000,
         "cores": 2,
@@ -18,6 +18,11 @@ def make_spec(**overrides: object) -> VMProvisioningSpec:
         "storage": "local-lvm",
         "bridge": "vmbr1",
         "vlan_id": 20,
+        "ip_mode": "dhcp",
+        "ciuser": "titanadmin",
+        "ssh_public_key": (
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest titanadmin"
+        ),
     }
     values.update(overrides)
     return VMProvisioningSpec(**values)
@@ -26,12 +31,14 @@ def make_spec(**overrides: object) -> VMProvisioningSpec:
 def test_valid_spec_is_accepted() -> None:
     spec = make_spec()
 
-    assert spec.vmid == 200
+    assert spec.vmid == 103
     assert spec.template_vmid == 9000
     assert spec.vlan_id == 20
     assert spec.ip_mode == "dhcp"
     assert spec.ip_address is None
     assert spec.gateway is None
+    assert spec.ciuser == "titanadmin"
+    assert spec.ssh_public_key.startswith("ssh-ed25519 ")
 
 
 def test_template_cannot_be_target_vm() -> None:
@@ -200,10 +207,24 @@ def test_invalid_ssh_public_key_is_rejected(key: str) -> None:
         make_spec(ssh_public_key=key)
 
 
-def test_ssh_public_key_is_optional() -> None:
-    spec = make_spec()
+def test_ssh_public_key_is_required() -> None:
+    with pytest.raises(ValidationError):
+        make_spec(ssh_public_key=None)
 
-    assert spec.ssh_public_key is None
+
+@pytest.mark.parametrize(
+    "username",
+    ["", "TitanAdmin", "admin user", "admin;root", "1admin", "a" * 33],
+)
+def test_invalid_cloud_init_username_is_rejected(username: str) -> None:
+    with pytest.raises(ValidationError):
+        make_spec(ciuser=username)
+
+
+def test_valid_cloud_init_username_is_accepted() -> None:
+    spec = make_spec(ciuser="titanadmin")
+
+    assert spec.ciuser == "titanadmin"
 
 
 def test_unsupported_ip_mode_is_rejected() -> None:

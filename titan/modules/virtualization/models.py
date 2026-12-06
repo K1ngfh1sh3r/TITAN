@@ -38,7 +38,12 @@ class VMProvisioningSpec(BaseModel):
     ip_address: IPvAnyInterface | None = None
     gateway: IPvAnyAddress | None = None
     dns_servers: list[IPvAnyAddress] = Field(default_factory=list)
-    ssh_public_key: str | None = None
+    ciuser: str = Field(
+        min_length=1,
+        max_length=32,
+        pattern=r"^[a-z_][a-z0-9_-]{0,31}$",
+    )
+    ssh_public_key: str
 
     @model_validator(mode="after")
     def validate_vm_ids(self) -> "VMProvisioningSpec":
@@ -87,14 +92,13 @@ class VMProvisioningSpec(BaseModel):
 
     @model_validator(mode="after")
     def validate_ssh_public_key(self) -> "VMProvisioningSpec":
-        """Reject empty or obviously invalid SSH public keys."""
-        if self.ssh_public_key is None:
-            return self
+        """Reject empty, multiline or obviously invalid SSH public keys."""
+        key = self.ssh_public_key
 
-        key = self.ssh_public_key.strip()
-
-        if not key:
-            raise ValueError("SSH public key cannot be empty.")
+        if not key or key != key.strip() or "\n" in key or "\r" in key:
+            raise ValueError(
+                "SSH public key must be a non-empty single line without surrounding whitespace."
+            )
 
         allowed_prefixes = (
             "ssh-ed25519 ",

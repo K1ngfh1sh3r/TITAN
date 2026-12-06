@@ -91,6 +91,7 @@ class ProxmoxHTTPTransport:
             transport=transport,
         )
 
+
     def request(
         self,
         method: str,
@@ -112,12 +113,32 @@ class ProxmoxHTTPTransport:
             response.raise_for_status()
 
         except httpx.HTTPStatusError as exc:
+            try:
+                error_payload = exc.response.json()
+            except ValueError:
+                error_payload = {}
+
+            details = ""
+
+            if isinstance(error_payload, dict):
+                message = error_payload.get("message")
+                errors = error_payload.get("errors")
+
+                if message:
+                    details += f" Message: {message}"
+
+                if isinstance(errors, dict):
+                    details += f" Field errors: {errors}"
+
             raise ProxmoxAPIError(
                 f"Proxmox API returned HTTP {exc.response.status_code}."
+                f"{details}"
             ) from exc
 
         except httpx.TimeoutException as exc:
-            raise ProxmoxTimeoutError("Proxmox API request timed out.") from exc
+            raise ProxmoxTimeoutError(
+                "Proxmox API request timed out."
+            ) from exc
 
         except httpx.ConnectError as exc:
             if _is_tls_error(exc):
@@ -147,6 +168,7 @@ class ProxmoxHTTPTransport:
             )
 
         return payload["data"]
+
 
     def close(self) -> None:
         """Close the underlying HTTP client."""

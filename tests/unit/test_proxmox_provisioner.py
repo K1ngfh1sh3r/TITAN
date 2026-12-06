@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -17,9 +18,9 @@ from titan.providers.proxmox.transport import (
 )
 
 
-def make_spec(**overrides: Any) -> VMProvisioningSpec:
-    """Build a valid VM provisioning specification."""
-    values: dict[str, Any] = {
+def make_spec(**overrides: object) -> VMProvisioningSpec:
+    """Build a valid VM provisioning specification for tests."""
+    values: dict[str, object] = {
         "vmid": 103,
         "name": "titan-test-vm",
         "template_vmid": 9000,
@@ -29,6 +30,11 @@ def make_spec(**overrides: Any) -> VMProvisioningSpec:
         "storage": "local-lvm",
         "bridge": "vmbr1",
         "vlan_id": 20,
+        "ip_mode": "dhcp",
+        "ciuser": "titanadmin",
+        "ssh_public_key": (
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest titanadmin"
+        ),
     }
     values.update(overrides)
     return VMProvisioningSpec(**values)
@@ -419,7 +425,9 @@ def test_configure_applies_dhcp_and_vm_resources() -> None:
         if request.method == "PUT":
             return response(None)
 
-        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+        raise AssertionError(
+            f"Unexpected request: {request.method} {request.url}"
+        )
 
     with make_provisioner(handler) as provisioner:
         provisioner.configure(make_spec())
@@ -437,7 +445,12 @@ def test_configure_applies_dhcp_and_vm_resources() -> None:
     assert data["net0"] == (
         "virtio=BC:24:11:22:33:44,bridge=vmbr1,tag=20"
     )
-    assert data["agent"] == "1"
+    assert data["ciuser"] == "titanadmin"
+    assert data["sshkeys"] == quote(
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest titanadmin",
+        safe="",
+    )
+    assert "agent" not in data
 
 
 def test_configure_applies_static_cloud_init() -> None:
@@ -468,6 +481,40 @@ def test_configure_applies_static_cloud_init() -> None:
         if request.method == "PUT":
             return response(None)
 
+        raise AssertionError(
+            f"Unexpected request: {request.method} {request.url}"
+        )
+
+    with make_provisioner(handler) as provisioner:
+        provisioner.configure(spec)
+
+    config_request = next(
+        request for request in requests if request.method == "PUT"
+    )
+    data = httpx.QueryParams(config_request.content.decode())
+
+    assert data["ipconfig0"] == "ip=10.20.40.10/24,gw=10.20.40.1"
+    assert data["nameserver"] == "10.20.40.2 1.1.1.1"
+    assert data["sshkeys"] == quote(spec.ssh_public_key.strip(), safe="")
+    assert data["ciuser"] == "titanadmin"
+    assert data["net0"].endswith("bridge=vmbr1,tag=40")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+
+        if request.method == "GET" and request.url.path.endswith(
+            "/status/current"
+        ):
+            return response({"status": "stopped"})
+
+        if request.method == "GET" and request.url.path.endswith("/config"):
+            return response({
+                "net0": "virtio=BC:24:11:22:33:44,bridge=vmbr1",
+            })
+
+        if request.method == "PUT":
+            return response(None)
+
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     with make_provisioner(handler) as provisioner:
@@ -480,7 +527,7 @@ def test_configure_applies_static_cloud_init() -> None:
 
     assert data["ipconfig0"] == "ip=10.20.40.10/24,gw=10.20.40.1"
     assert data["nameserver"] == "10.20.40.2 1.1.1.1"
-    assert data["sshkeys"].startswith("ssh-ed25519 ")
+    assert data["sshkeys"] == quote(spec.ssh_public_key.strip(), safe="")
     assert data["net0"].endswith("bridge=vmbr1,tag=40")
 
 
@@ -559,12 +606,16 @@ def test_resize_disk_grows_primary_disk_by_required_amount() -> None:
             })
 
         if request.method == "PUT":
-            return response(None)
+            return response("UPID:pve:00001234:00005678:resize:103:root@pam:")
 
-        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+        raise AssertionError(
+            f"Unexpected request: {request.method} {request.url}"
+        )
 
     with make_provisioner(handler) as provisioner:
-        provisioner.resize_disk(make_spec(disk_gb=20))
+        upid = provisioner.resize_disk(make_spec(disk_gb=20))
+
+    assert upid == "UPID:pve:00001234:00005678:resize:103:root@pam:"
 
     resize_requests = [
         request for request in requests
@@ -594,8 +645,9 @@ def test_resize_disk_does_nothing_when_disk_is_already_large_enough() -> None:
         raise AssertionError("No resize request should be sent.")
 
     with make_provisioner(handler) as provisioner:
-        provisioner.resize_disk(make_spec(disk_gb=20))
+        upid = provisioner.resize_disk(make_spec(disk_gb=20))
 
+    assert upid is None
     assert methods == ["GET", "GET"]
 
 
@@ -639,3 +691,192 @@ def test_find_primary_disk_ignores_cdrom_and_cloud_init() -> None:
         "scsi0",
         "local-lvm:vm-103-disk-0,size=3G",
     )
+
+def test_verify_succeeds_with_valid_dhcp_configuration() -> None:
+    requests: list[httpx.Request] = []
+
+    vm_config = {
+        "name": "titan-test-vm",
+        "cores": 2,
+        "memory": 2048,
+        "net0": "virtio=BC:24:11:22:33:44,bridge=vmbr1,tag=20",
+        "ipconfig0": "ip=dhcp",
+        "ciuser": "titanadmin",
+        "sshkeys": (
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest titanadmin"
+        ),
+        "scsi0": "local-lvm:vm-103-disk-0,size=20G",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+
+        if request.url.path.endswith("/status/current"):
+            return response({"status": "stopped"})
+
+        if request.url.path.endswith("/config"):
+            return response(vm_config)
+
+        raise AssertionError(
+            f"Unexpected request: {request.method} {request.url}"
+        )
+
+    with make_provisioner(handler) as provisioner:
+        result = provisioner.verify(make_spec())
+
+    assert result.vmid == 103
+    assert result.name == "titan-test-vm"
+    assert result.status == "stopped"
+    assert result.cores == 2
+    assert result.memory_mb == 2048
+    assert result.disk_gb == 20
+    assert result.bridge == "vmbr1"
+    assert result.vlan_id == 20
+    assert result.ip_mode == "dhcp"
+    assert [request.method for request in requests] == ["GET", "GET"]
+
+def test_verify_accepts_url_encoded_ssh_public_key() -> None:
+    """Verification accepts a URL-encoded SSH key returned by Proxmox."""
+    vm_config = {
+        "name": "titan-test-vm",
+        "cores": 2,
+        "memory": 2048,
+        "net0": "virtio=BC:24:11:22:33:44,bridge=vmbr1,tag=20",
+        "ipconfig0": "ip=dhcp",
+        "ciuser": "titanadmin",
+        "sshkeys": (
+            "ssh-ed25519%20"
+            "AAAAC3NzaC1lZDI1NTE5AAAAITest%20titanadmin"
+        ),
+        "scsi0": "local-lvm:vm-103-disk-0,size=20G",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/status/current"):
+            return response({"status": "stopped"})
+
+        if request.url.path.endswith("/config"):
+            return response(vm_config)
+
+        raise AssertionError(
+            f"Unexpected request: {request.method} {request.url}"
+        )
+
+    with make_provisioner(handler) as provisioner:
+        result = provisioner.verify(make_spec())
+
+    assert result.vmid == 103
+    assert result.status == "stopped"
+
+
+def test_verify_succeeds_with_valid_static_configuration() -> None:
+    spec = make_spec(
+        vlan_id=40,
+        ip_mode="static",
+        ip_address="10.20.40.10/24",
+        gateway="10.20.40.1",
+        dns_servers=["10.20.40.2", "1.1.1.1"],
+        ssh_public_key="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest titan",
+    )
+
+    vm_config = {
+        "name": "titan-test-vm",
+        "cores": 2,
+        "memory": 2048,
+        "net0": "virtio=BC:24:11:22:33:44,bridge=vmbr1,tag=40",
+        "ipconfig0": "ip=10.20.40.10/24,gw=10.20.40.1",
+        "nameserver": "10.20.40.2 1.1.1.1",
+        "ciuser": "titanadmin",
+        "sshkeys": spec.ssh_public_key,
+        "scsi0": "local-lvm:vm-103-disk-0,size=25G",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/status/current"):
+            return response({"status": "stopped"})
+
+        if request.url.path.endswith("/config"):
+            return response(vm_config)
+
+        raise AssertionError(
+            f"Unexpected request: {request.method} {request.url}"
+        )
+
+    with make_provisioner(handler) as provisioner:
+        result = provisioner.verify(spec)
+
+    assert result.disk_gb == 25
+    assert result.vlan_id == 40
+    assert result.ip_mode == "static"
+
+
+def test_verify_rejects_running_vm() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/status/current"):
+            return response({"status": "running"})
+
+        raise AssertionError("Verification must stop after the status check.")
+
+    with make_provisioner(handler) as provisioner:
+        with pytest.raises(ProxmoxAPIError, match="must be stopped"):
+            provisioner.verify(make_spec())
+
+
+def test_verify_rejects_vlan_mismatch() -> None:
+    vm_config = {
+        "name": "titan-test-vm",
+        "cores": 2,
+        "memory": 2048,
+        "net0": "virtio=BC:24:11:22:33:44,bridge=vmbr1,tag=30",
+        "ipconfig0": "ip=dhcp",
+        "ciuser": "titanadmin",
+        "sshkeys": (
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest titanadmin"
+        ),
+        "scsi0": "local-lvm:vm-103-disk-0,size=20G",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/status/current"):
+            return response({"status": "stopped"})
+
+        if request.url.path.endswith("/config"):
+            return response(vm_config)
+
+        raise AssertionError(
+            f"Unexpected request: {request.method} {request.url}"
+        )
+
+    with make_provisioner(handler) as provisioner:
+        with pytest.raises(ProxmoxAPIError, match="VLAN mismatch"):
+            provisioner.verify(make_spec())
+
+
+def test_verify_rejects_disk_smaller_than_requested() -> None:
+    vm_config = {
+        "name": "titan-test-vm",
+        "cores": 2,
+        "memory": 2048,
+        "net0": "virtio=BC:24:11:22:33:44,bridge=vmbr1,tag=20",
+        "ipconfig0": "ip=dhcp",
+        "ciuser": "titanadmin",
+        "sshkeys": (
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest titanadmin"
+        ),
+        "scsi0": "local-lvm:vm-103-disk-0,size=10G",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/status/current"):
+            return response({"status": "stopped"})
+
+        if request.url.path.endswith("/config"):
+            return response(vm_config)
+
+        raise AssertionError(
+            f"Unexpected request: {request.method} {request.url}"
+        )
+
+    with make_provisioner(handler) as provisioner:
+        with pytest.raises(ProxmoxAPIError, match="disk size mismatch"):
+            provisioner.verify(make_spec())

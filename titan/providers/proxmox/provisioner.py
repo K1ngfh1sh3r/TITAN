@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -31,6 +31,20 @@ class ProvisioningPreflight:
     storage: str
     bridge: str
     vlan_id: int
+
+@dataclass(frozen=True, slots=True)
+class ProvisioningVerification:
+    """Read-only verification result for a provisioned virtual machine."""
+
+    vmid: int
+    name: str
+    status: str
+    cores: int
+    memory_mb: int
+    disk_gb: Decimal
+    bridge: str
+    vlan_id: int
+    ip_mode: str
 
 
 class ProxmoxProvisioner:
@@ -376,9 +390,9 @@ class ProxmoxProvisioner:
 
         return data
 
+
     def configure(self, spec: VMProvisioningSpec) -> None:
         """Configure resources, networking and Cloud-Init on a cloned VM.
-
         The VM must already exist and be stopped. This method modifies
         the VM configuration but does not start the VM.
         """
@@ -402,7 +416,8 @@ class ProxmoxProvisioner:
             "memory": spec.memory_mb,
             "net0": net0,
             "ipconfig0": self._cloud_init_network_config(spec),
-            "agent": 1,
+            "ciuser": spec.ciuser,
+            "sshkeys": quote(spec.ssh_public_key.strip(), safe=""),
         }
 
         if spec.dns_servers:
@@ -410,16 +425,18 @@ class ProxmoxProvisioner:
                 str(server) for server in spec.dns_servers
             )
 
-        if spec.ssh_public_key:
-            config["sshkeys"] = spec.ssh_public_key
-
         self._put(
             self._node_endpoint(f"qemu/{spec.vmid}/config"),
             config,
         )
 
-    def resize_disk(self, spec: VMProvisioningSpec) -> None:
-        """Grow the primary disk without ever shrinking it."""
+
+    def resize_disk(self, spec: VMProvisioningSpec) -> str | None:
+        """Grow the primary disk without ever shrinking it.
+
+        Return the Proxmox UPID when the resize operation is asynchronous.
+        Return None when no resize operation is required or no UPID is returned.
+        """
         status = self._get_vm_status(spec.vmid)
 
         if status.get("status") != "stopped":
@@ -433,18 +450,34 @@ class ProxmoxProvisioner:
         requested_size = Decimal(spec.disk_gb)
 
         if current_size >= requested_size:
-            return
+            return None
 
         additional_size = requested_size - current_size
         size_argument = f"+{format(additional_size.normalize(), 'f')}G"
 
-        self._put(
+        data = self._put(
             self._node_endpoint(f"qemu/{spec.vmid}/resize"),
             {
                 "disk": disk_name,
                 "size": size_argument,
             },
         )
+
+        if data is None:
+            return None
+
+        if not isinstance(data, str) or not data.strip():
+            raise ProxmoxAPIError(
+                "Proxmox did not return a valid resize task identifier."
+            )
+
+        if "/" in data or "\\" in data:
+            raise ProxmoxAPIError(
+                "Proxmox returned an invalid resize task identifier."
+            )
+
+        return data
+
 
     def get_task_status(self, upid: str) -> dict[str, Any]:
         """Retrieve the status of an asynchronous Proxmox task."""
@@ -498,6 +531,136 @@ class ProxmoxProvisioner:
                 )
 
             time.sleep(min(poll_interval, remaining))
+
+    def verify(self, spec: VMProvisioningSpec) -> ProvisioningVerification:
+        """Verify the actual VM configuration against its provisioning spec.
+
+        This method is read-only. It never starts or modifies the VM.
+        The VM must remain stopped after provisioning.
+        """
+        status = self._get_vm_status(spec.vmid)
+
+        if status.get("status") != "stopped":
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} must be stopped after provisioning."
+            )
+
+        vm_config = self._get_vm_config(spec.vmid)
+
+        if vm_config.get("name") != spec.name:
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} name mismatch: "
+                f"expected {spec.name!r}, got {vm_config.get('name')!r}."
+            )
+
+        try:
+            actual_cores = int(vm_config["cores"])
+            actual_memory = int(vm_config["memory"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} has invalid CPU or memory configuration."
+            ) from exc
+
+        if actual_cores != spec.cores:
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} CPU mismatch: "
+                f"expected {spec.cores} cores, got {actual_cores}."
+            )
+
+        if actual_memory != spec.memory_mb:
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} memory mismatch: "
+                f"expected {spec.memory_mb} MB, got {actual_memory} MB."
+            )
+
+        net0 = vm_config.get("net0")
+
+        if not isinstance(net0, str) or not net0.strip():
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} has no valid network interface net0."
+            )
+
+        network_options: dict[str, str] = {}
+
+        for item in net0.split(",")[1:]:
+            key, separator, value = item.partition("=")
+            if separator:
+                network_options[key] = value
+
+        if network_options.get("bridge") != spec.bridge:
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} bridge mismatch: "
+                f"expected {spec.bridge!r}, "
+                f"got {network_options.get('bridge')!r}."
+            )
+
+        if network_options.get("tag") != str(spec.vlan_id):
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} VLAN mismatch: "
+                f"expected {spec.vlan_id}, "
+                f"got {network_options.get('tag')!r}."
+            )
+
+        expected_ip_config = self._cloud_init_network_config(spec)
+        actual_ip_config = vm_config.get("ipconfig0")
+
+        if actual_ip_config != expected_ip_config:
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} Cloud-Init network mismatch: "
+                f"expected {expected_ip_config!r}, "
+                f"got {actual_ip_config!r}."
+            )
+
+        if vm_config.get("ciuser") != spec.ciuser:
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} Cloud-Init user mismatch: "
+                f"expected {spec.ciuser!r}, "
+                f"got {vm_config.get('ciuser')!r}."
+            )
+
+        actual_ssh_keys = vm_config.get("sshkeys")
+
+        if not isinstance(actual_ssh_keys, str):
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} has no valid SSH public key configuration."
+            )
+
+        actual_ssh_keys = unquote(actual_ssh_keys)
+
+        if actual_ssh_keys != spec.ssh_public_key:
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} SSH public key configuration mismatch."
+            )
+
+        disk_name, disk_config = self._find_primary_disk(vm_config)
+
+        if not disk_config.startswith(f"{spec.storage}:"):
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} disk storage mismatch: "
+                f"expected {spec.storage!r}."
+            )
+
+        actual_disk_size = self._disk_size_gib(disk_config)
+        expected_disk_size = Decimal(spec.disk_gb)
+
+        if actual_disk_size < expected_disk_size:
+            raise ProxmoxAPIError(
+                f"VM {spec.vmid} disk size mismatch: "
+                f"expected at least {spec.disk_gb} GB, "
+                f"got {actual_disk_size} GB on {disk_name}."
+            )
+
+        return ProvisioningVerification(
+            vmid=spec.vmid,
+            name=spec.name,
+            status="stopped",
+            cores=actual_cores,
+            memory_mb=actual_memory,
+            disk_gb=actual_disk_size,
+            bridge=spec.bridge,
+            vlan_id=spec.vlan_id,
+            ip_mode=spec.ip_mode,
+        )
 
     def close(self) -> None:
         """Close the underlying HTTP transport."""

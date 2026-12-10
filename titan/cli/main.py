@@ -12,12 +12,20 @@ from rich.console import Console
 from rich.table import Table
 
 from titan.core.config import load_config
+from titan.modules.network.planner import build_vlan_creation_plan
+from titan.modules.network.provisioner import (
+    VLANProvisioner,
+    VLANProvisioningError,
+)
+from titan.modules.network.reconcile import reconcile_network
 from titan.modules.virtualization import (
     VMProvisioningSpec,
     build_vm_provisioning_workflow,
 )
 from titan.modules.virtualization.preflight import build_proxmox_preflight
 from titan.orchestrator import StepStatus
+from titan.providers.opnsense.client import OPNsenseClient, OPNsenseError
+from titan.providers.opnsense.network import OPNsenseNetworkProvider
 from titan.providers.proxmox.client import ProxmoxClient, ProxmoxError
 from titan.providers.proxmox.provisioner import ProxmoxProvisioner
 
@@ -39,8 +47,22 @@ proxmox_app = typer.Typer(
     no_args_is_help=True,
 )
 
+opnsense_app = typer.Typer(
+    name="opnsense",
+    help="Manage the OPNsense firewall provider.",
+    no_args_is_help=True,
+)
+
+opnsense_network_app = typer.Typer(
+    name="network",
+    help="Discover and inspect OPNsense network configuration.",
+    no_args_is_help=True,
+)
+
 app.add_typer(proxmox_app, name="proxmox")
 app.add_typer(vm_app, name="vm")
+app.add_typer(opnsense_app, name="opnsense")
+opnsense_app.add_typer(opnsense_network_app, name="network")
 
 console = Console()
 
@@ -598,3 +620,506 @@ def vm_preflight(
         f"(VMID {spec.vmid}) is ready for provisioning.[/green]"
     )
     console.print("[yellow]No changes were made to Proxmox.[/yellow]")
+
+@opnsense_app.command("config")
+def opnsense_config_status(
+    config_path: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path of the TITAN configuration file.",
+        ),
+    ] = Path("config/titan.yaml"),
+) -> None:
+    """Display OPNsense configuration readiness without connecting."""
+
+    api_key = os.getenv("TITAN_OPNSENSE_API_KEY")
+    api_secret = os.getenv("TITAN_OPNSENSE_API_SECRET")
+
+    try:
+        config = load_config(config_path)
+
+        if config.opnsense is None:
+            console.print("[red]OPNsense configuration is missing.[/red]")
+            raise typer.Exit(code=1)
+
+        if not api_key or not api_secret:
+            console.print("[red]OPNsense API credentials are missing.[/red]")
+            console.print(
+                "Set TITAN_OPNSENSE_API_KEY and TITAN_OPNSENSE_API_SECRET."
+            )
+            raise typer.Exit(code=1)
+
+        console.print("[green]OPNsense configuration is ready.[/green]")
+        console.print(f"Endpoint: {config.opnsense.endpoint}")
+        console.print("API credentials: configured")
+
+    except FileNotFoundError:
+        console.print(f"[red]Configuration file not found:[/red] {config_path}")
+        raise typer.Exit(code=1) from None
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        console.print("[red]Configuration validation failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        console.print(f"[red]Unable to read configuration:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@opnsense_app.command("get")
+def opnsense_get(
+    path: Annotated[
+        str,
+        typer.Argument(
+            help="Relative path of the OPNsense API endpoint.",
+        ),
+    ],
+    config_path: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path of the TITAN configuration file.",
+        ),
+    ] = Path("config/titan.yaml"),
+) -> None:
+    """Execute a read-only GET request against the OPNsense API."""
+
+    api_key = os.getenv("TITAN_OPNSENSE_API_KEY")
+    api_secret = os.getenv("TITAN_OPNSENSE_API_SECRET")
+
+    try:
+        config = load_config(config_path)
+
+        if config.opnsense is None:
+            console.print("[red]OPNsense configuration is missing.[/red]")
+            raise typer.Exit(code=1)
+
+        if not api_key or not api_secret:
+            console.print("[red]OPNsense API credentials are missing.[/red]")
+            console.print(
+                "Set TITAN_OPNSENSE_API_KEY and TITAN_OPNSENSE_API_SECRET."
+            )
+            raise typer.Exit(code=1)
+
+    except FileNotFoundError:
+        console.print(f"[red]Configuration file not found:[/red] {config_path}")
+        raise typer.Exit(code=1) from None
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        console.print("[red]Configuration validation failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        console.print(f"[red]Unable to read configuration:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    try:
+        with OPNsenseClient(
+            config=config.opnsense,
+            api_key=api_key,
+            api_secret=api_secret,
+        ) as client:
+            response = client.get(path)
+
+        console.print("[green]OPNsense API request successful.[/green]")
+        console.print_json(data=response)
+
+    except OPNsenseError as exc:
+        console.print("[red]OPNsense API request failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except ValueError as exc:
+        console.print("[red]Invalid OPNsense request or credentials.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+
+@opnsense_network_app.command("discover")
+def opnsense_network_discover(
+    config_path: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path of the TITAN configuration file.",
+        ),
+    ] = Path("config/titan.yaml"),
+) -> None:
+    """Discover OPNsense interfaces, assignments and VLANs (read-only)."""
+
+    api_key = os.getenv("TITAN_OPNSENSE_API_KEY")
+    api_secret = os.getenv("TITAN_OPNSENSE_API_SECRET")
+
+    try:
+        config = load_config(config_path)
+    except FileNotFoundError:
+        console.print(f"[red]Configuration file not found:[/red] {config_path}")
+        raise typer.Exit(code=1) from None
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        console.print("[red]Configuration validation failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        console.print(f"[red]Unable to read configuration:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if config.opnsense is None:
+        console.print("[red]OPNsense configuration is missing.[/red]")
+        raise typer.Exit(code=1)
+
+    if not api_key or not api_secret:
+        console.print("[red]OPNsense API credentials are missing.[/red]")
+        console.print(
+            "Set TITAN_OPNSENSE_API_KEY and TITAN_OPNSENSE_API_SECRET."
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        with OPNsenseClient(
+            config=config.opnsense,
+            api_key=api_key,
+            api_secret=api_secret,
+        ) as client:
+            provider = OPNsenseNetworkProvider(client)
+            inventory = provider.discover()
+
+        console.print("[green]OPNsense network discovery successful.[/green]")
+        console.print("[yellow]Read-only operation: no changes were made.[/yellow]")
+
+        console.print_json(
+            data={
+                "interfaces_export": inventory.interfaces_export,
+                "interfaces_info": inventory.interfaces_info,
+                "assignments": inventory.assignments,
+                "vlans": inventory.vlans,
+            }
+        )
+
+    except OPNsenseError as exc:
+        console.print("[red]OPNsense network discovery failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except ValueError as exc:
+        console.print("[red]Invalid OPNsense configuration or request.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+
+@opnsense_network_app.command("plan")
+def opnsense_network_plan(
+    config_path: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path of the TITAN configuration file.",
+        ),
+    ] = Path("config/titan.yaml"),
+) -> None:
+    """Compare the desired TITAN network with live OPNsense state (read-only)."""
+
+    api_key = os.getenv("TITAN_OPNSENSE_API_KEY")
+    api_secret = os.getenv("TITAN_OPNSENSE_API_SECRET")
+
+    try:
+        config = load_config(config_path)
+    except FileNotFoundError:
+        console.print(f"[red]Configuration file not found:[/red] {config_path}")
+        raise typer.Exit(code=1) from None
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        console.print("[red]Configuration validation failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        console.print(f"[red]Unable to read configuration:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if config.opnsense is None:
+        console.print("[red]OPNsense configuration is missing.[/red]")
+        raise typer.Exit(code=1)
+
+    if not api_key or not api_secret:
+        console.print("[red]OPNsense API credentials are missing.[/red]")
+        console.print(
+            "Set TITAN_OPNSENSE_API_KEY and TITAN_OPNSENSE_API_SECRET."
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        with OPNsenseClient(
+            config=config.opnsense,
+            api_key=api_key,
+            api_secret=api_secret,
+        ) as client:
+            provider = OPNsenseNetworkProvider(client)
+            inventory = provider.discover()
+
+        report = reconcile_network(config.network, inventory)
+
+        console.print()
+        console.print("[bold cyan]TITAN — OPNsense Network Plan[/bold cyan]")
+        console.print("[yellow]Read-only operation: no changes were made.[/yellow]")
+        console.print()
+
+        table = Table(title="Network reconciliation")
+        table.add_column("Status")
+        table.add_column("Subject")
+        table.add_column("Details")
+
+        status_styles = {
+            "MATCH": "green",
+            "MISSING": "red",
+            "MISMATCH": "red",
+            "WARNING": "yellow",
+        }
+
+        for finding in report.findings:
+            style = status_styles[finding.status]
+            table.add_row(
+                f"[{style}]{finding.status}[/{style}]",
+                finding.subject,
+                finding.message,
+            )
+
+        console.print(table)
+
+        console.print()
+        console.print("[bold]Summary[/bold]")
+        console.print(f"Matching: {report.count('MATCH')}")
+        console.print(f"Missing: {report.count('MISSING')}")
+        console.print(f"Mismatches: {report.count('MISMATCH')}")
+        console.print(f"Warnings: {report.count('WARNING')}")
+
+        if report.has_blocking_drift:
+            console.print(
+                "[yellow]Network drift detected. "
+                "Review the findings before applying changes.[/yellow]"
+            )
+        else:
+            console.print("[green]No blocking network drift detected.[/green]")
+
+    except OPNsenseError as exc:
+        console.print("[red]OPNsense network planning failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except ValueError as exc:
+        console.print("[red]Unable to reconcile OPNsense network state.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+
+
+@opnsense_network_app.command("plan-vlans")
+def opnsense_network_plan_vlans(
+    config_path: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path of the TITAN configuration file.",
+        ),
+    ] = Path("config/titan.yaml"),
+) -> None:
+    """Plan missing OPNsense VLANs without applying changes."""
+
+    api_key = os.getenv("TITAN_OPNSENSE_API_KEY")
+    api_secret = os.getenv("TITAN_OPNSENSE_API_SECRET")
+
+    try:
+        config = load_config(config_path)
+    except FileNotFoundError:
+        console.print(f"[red]Configuration file not found:[/red] {config_path}")
+        raise typer.Exit(code=1) from None
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        console.print("[red]Configuration validation failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        console.print(f"[red]Unable to read configuration:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if config.opnsense is None:
+        console.print("[red]OPNsense configuration is missing.[/red]")
+        raise typer.Exit(code=1)
+
+    if not api_key or not api_secret:
+        console.print("[red]OPNsense API credentials are missing.[/red]")
+        console.print(
+            "Set TITAN_OPNSENSE_API_KEY and TITAN_OPNSENSE_API_SECRET."
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        with OPNsenseClient(
+            config=config.opnsense,
+            api_key=api_key,
+            api_secret=api_secret,
+        ) as client:
+            provider = OPNsenseNetworkProvider(client)
+            inventory = provider.discover()
+
+        plan = build_vlan_creation_plan(config.network, inventory)
+
+        console.print()
+        console.print("[bold cyan]TITAN — OPNsense VLAN Creation Plan[/bold cyan]")
+        console.print("[yellow]Read-only operation: no changes were made.[/yellow]")
+        console.print()
+
+        if plan.is_empty:
+            console.print("[green]All target VLANs already exist.[/green]")
+            return
+
+        table = Table(title="VLANs to create")
+        table.add_column("Tag", justify="right")
+        table.add_column("Parent interface")
+        table.add_column("PCP", justify="right")
+        table.add_column("Protocol")
+        table.add_column("Description")
+        table.add_column("Device")
+
+        for vlan in plan.creations:
+            table.add_row(
+                str(vlan.tag),
+                vlan.parent_interface,
+                str(vlan.pcp),
+                vlan.proto,
+                vlan.description,
+                vlan.device,
+            )
+
+        console.print(table)
+        console.print()
+        console.print(f"[bold]VLANs to create: {len(plan.creations)}[/bold]")
+        console.print(
+            "[yellow]Planning only. No VLANs have been created or applied.[/yellow]"
+        )
+
+    except OPNsenseError as exc:
+        console.print("[red]OPNsense VLAN planning failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except ValueError as exc:
+        console.print("[red]Unable to build OPNsense VLAN creation plan.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+
+
+@opnsense_network_app.command("create-vlans")
+def opnsense_network_create_vlans(
+    config_path: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path of the TITAN configuration file.",
+        ),
+    ] = Path("config/titan.yaml"),
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Create missing VLANs after explicit confirmation.",
+        ),
+    ] = False,
+) -> None:
+    """Plan or create missing OPNsense VLANs."""
+    api_key = os.getenv("TITAN_OPNSENSE_API_KEY")
+    api_secret = os.getenv("TITAN_OPNSENSE_API_SECRET")
+
+    try:
+        config = load_config(config_path)
+    except FileNotFoundError:
+        console.print(f"[red]Configuration file not found:[/red] {config_path}")
+        raise typer.Exit(code=1) from None
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        console.print("[red]Configuration validation failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        console.print(f"[red]Unable to read configuration:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if config.opnsense is None:
+        console.print("[red]OPNsense configuration is missing.[/red]")
+        raise typer.Exit(code=1)
+
+    if not api_key or not api_secret:
+        console.print("[red]OPNsense API credentials are missing.[/red]")
+        console.print(
+            "Set TITAN_OPNSENSE_API_KEY and TITAN_OPNSENSE_API_SECRET."
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        with OPNsenseClient(
+            config=config.opnsense,
+            api_key=api_key,
+            api_secret=api_secret,
+        ) as client:
+            provider = OPNsenseNetworkProvider(client)
+            inventory = provider.discover()
+            plan = build_vlan_creation_plan(config.network, inventory)
+
+            console.print()
+            console.print("[bold cyan]TITAN — OPNsense VLAN Provisioning[/bold cyan]")
+            console.print()
+
+            if plan.is_empty:
+                console.print("[green]All target VLANs already exist.[/green]")
+                return
+
+            table = Table(title="VLANs to create")
+            table.add_column("Tag", justify="right")
+            table.add_column("Parent interface")
+            table.add_column("PCP", justify="right")
+            table.add_column("Protocol")
+            table.add_column("Description")
+            table.add_column("Device")
+
+            for vlan in plan.creations:
+                table.add_row(
+                    str(vlan.tag),
+                    vlan.parent_interface,
+                    str(vlan.pcp),
+                    vlan.proto,
+                    vlan.description,
+                    vlan.device,
+                )
+
+            console.print(table)
+            console.print()
+            console.print(f"[bold]VLANs to create: {len(plan.creations)}[/bold]")
+
+            if not apply:
+                console.print(
+                    "[yellow]Dry-run mode: no changes were made.[/yellow]"
+                )
+                console.print(
+                    "Use --apply to request VLAN creation."
+                )
+                return
+
+            console.print(
+                "[bold yellow]WARNING: This operation modifies "
+                "OPNsense configuration.[/bold yellow]"
+            )
+
+            confirmed = typer.confirm(
+                f"Create {len(plan.creations)} VLAN(s) on OPNsense?",
+                default=False,
+            )
+
+            if not confirmed:
+                console.print("[yellow]Operation cancelled. No changes were made.[/yellow]")
+                return
+
+            provisioner = VLANProvisioner(client, provider)
+            result = provisioner.provision(config.network, plan)
+
+            console.print()
+            console.print("[bold green]VLAN provisioning completed.[/bold green]")
+            console.print(f"Created: {list(result.created)}")
+            console.print(f"Already present: {list(result.already_present)}")
+
+    except (OPNsenseError, VLANProvisioningError, ValueError) as exc:
+        console.print("[red]OPNsense VLAN provisioning failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc

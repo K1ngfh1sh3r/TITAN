@@ -11,8 +11,15 @@ proxmox:
   verify_ssl: true
   ca_cert: null
 
+opnsense:
+  endpoint: "https://CHANGE_ME"
+  verify_ssl: true
+  ca_cert: null
+
 network:
   default_deny: true
+  lan_subnet: 10.20.1.0/24
+  wireguard_subnet: 10.20.100.0/24
 
   vlans:
     - id: 10

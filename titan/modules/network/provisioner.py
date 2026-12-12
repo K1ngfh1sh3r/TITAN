@@ -57,10 +57,15 @@ class VLANProvisioner:
     def _validate_inventory(
         config: NetworkConfig,
         inventory: OPNsenseNetworkInventory,
+        parent_interface: str,
     ) -> tuple[tuple[VLANCreation, ...], VLANCreationPlan]:
-        """Normalize the inventory and validate it against the desired configuration."""
+        """Normalize inventory while preserving the original VLAN parent."""
         normalized = parse_vlan_inventory(inventory)
-        plan = build_vlan_creation_plan(config, inventory)
+        plan = build_vlan_creation_plan(
+            config,
+            inventory,
+            parent_interface=parent_interface,
+        )
         return normalized, plan
 
     def provision(
@@ -84,6 +89,7 @@ class VLANProvisioner:
                 normalized, refreshed_plan = self._validate_inventory(
                     config,
                     inventory,
+                    creation.parent_interface,
                 )
             except ValueError as exc:
                 raise VLANProvisioningError(
@@ -141,6 +147,7 @@ class VLANProvisioner:
                     updated, _ = self._validate_inventory(
                         config,
                         updated_inventory,
+                        creation.parent_interface,
                     )
                 except ValueError as validation_exc:
                     raise VLANProvisioningError(
@@ -176,6 +183,7 @@ class VLANProvisioner:
                 updated, _ = self._validate_inventory(
                     config,
                     updated_inventory,
+                    creation.parent_interface,
                 )
             except ValueError as exc:
                 raise VLANProvisioningError(

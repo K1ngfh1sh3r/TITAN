@@ -17,9 +17,9 @@ def test_example_configuration_loads() -> None:
     assert config.project.name == "TITAN"
     assert config.proxmox.wan_bridge == "vmbr0"
     assert config.proxmox.vlan_bridge == "vmbr1"
-    assert str(config.network.lan_subnet) == "10.20.1.0/24"
-    assert str(config.network.wireguard_subnet) == "10.20.100.0/24"
-    assert len(config.network.vlans) == 9
+    assert str(config.network.lan_subnet) == "10.20.99.0/24"
+    assert str(config.network.wireguard_subnet) == "10.20.50.0/24"
+    assert len(config.network.vlans) == 8
 
 
 def test_vlan_ids_are_unique() -> None:

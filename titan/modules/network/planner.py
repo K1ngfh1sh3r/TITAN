@@ -304,16 +304,113 @@ def _matches_expected_vlan(
     )
 
 
+
+def resolve_vlan_parent_interface(
+    config: NetworkConfig,
+    inventory: OPNsenseNetworkInventory,
+    parent_interface: str | None = None,
+) -> str:
+    """Resolve and validate the physical parent used for VLAN provisioning."""
+    if parent_interface is not None:
+        if not isinstance(parent_interface, str) or not parent_interface.strip():
+            raise ValueError("VLAN parent interface cannot be empty")
+        parent_interface = parent_interface.strip()
+
+    configured_parent = config.parent_interface
+
+    if parent_interface and configured_parent and parent_interface != configured_parent:
+        raise ValueError(
+            f"Conflicting VLAN parent configuration: "
+            f"argument={parent_interface}, config={configured_parent}"
+        )
+
+    requested_parent = parent_interface or configured_parent
+    existing_vlans = parse_vlan_inventory(inventory)
+    detected_parents = {vlan.parent_interface for vlan in existing_vlans}
+
+    if len(detected_parents) > 1:
+        raise ValueError(
+            "Cannot resolve VLAN parent: existing VLANs use multiple "
+            f"parent interfaces: {sorted(detected_parents)}"
+        )
+
+    detected_parent = next(iter(detected_parents), None) if detected_parents else None
+
+    if (
+        requested_parent is not None
+        and detected_parent is not None
+        and requested_parent != detected_parent
+        and len(detected_parents) == 1
+    ):
+        raise ValueError(
+            f"Configured VLAN parent {requested_parent} conflicts with "
+            f"existing VLAN parent {detected_parent}"
+        )
+
+    selected_parent = requested_parent or detected_parent
+
+    if selected_parent is None:
+        raise ValueError(
+            "Cannot determine the VLAN parent interface: no existing VLAN "
+            "provides a parent and network.parent_interface is not configured."
+        )
+
+    payload = inventory.interfaces_info
+    if not isinstance(payload, Mapping):
+        raise ValueError("Cannot validate VLAN parent: invalid interfaces_info")
+
+    rows = payload.get("rows")
+    if not isinstance(rows, list):
+        raise ValueError(
+            "Cannot validate VLAN parent: interfaces_info.rows is missing or invalid"
+        )
+
+    matches = [
+        row
+        for row in rows
+        if isinstance(row, Mapping) and row.get("device") == selected_parent
+    ]
+
+    if len(matches) != 1:
+        raise ValueError(
+            f"VLAN parent interface {selected_parent} must appear exactly once "
+            f"in interfaces_info; found {len(matches)}"
+        )
+
+    parent_row = matches[0]
+
+    if isinstance(parent_row.get("vlan"), Mapping):
+        raise ValueError(
+            f"VLAN parent interface {selected_parent} is itself a VLAN interface"
+        )
+
+    enabled = parent_row.get("enabled")
+    if enabled is False or enabled == 0 or (
+        isinstance(enabled, str) and enabled.lower() in {"0", "false", "no"}
+    ):
+        raise ValueError(f"VLAN parent interface {selected_parent} is disabled")
+
+    status = parent_row.get("status")
+    if isinstance(status, str) and status.lower() in {"down", "disabled", "inactive"}:
+        raise ValueError(
+            f"VLAN parent interface {selected_parent} is not operational "
+            f"(status={status})"
+        )
+
+    return selected_parent
+
+
 def build_vlan_creation_plan(
     config: NetworkConfig,
     inventory: OPNsenseNetworkInventory,
-    parent_interface: str = "vtnet1",
+    parent_interface: str | None = None,
 ) -> VLANCreationPlan:
     """Build a VLAN creation plan without changing OPNsense."""
-    if not isinstance(parent_interface, str) or not parent_interface.strip():
-        raise ValueError("VLAN parent interface cannot be empty")
-
-    parent_interface = parent_interface.strip()
+    parent_interface = resolve_vlan_parent_interface(
+        config,
+        inventory,
+        parent_interface,
+    )
     existing_vlans = parse_vlan_inventory(inventory)
     existing_by_tag = {
         vlan.tag: vlan
@@ -425,4 +522,5 @@ __all__ = [
     "build_vlan_creation_plan",
     "build_vlan_payload",
     "parse_vlan_inventory",
+    "resolve_vlan_parent_interface",
 ]

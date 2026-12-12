@@ -5,7 +5,7 @@
 This document defines the target IPv4 addressing convention for the
 TITAN infrastructure.
 
-It establishes a consistent allocation policy across all nine VLANs.
+It establishes a consistent allocation policy across all eight VLANs. The LAN management and WireGuard networks are separate routed networks, not VLANs.
 
 This document describes the target architecture. Gateway addresses,
 DHCP scopes and static assignments must be validated during network
@@ -36,11 +36,11 @@ assignable to hosts.
 | 20 | DEVELOPMENT | 10.20.20.0/24 | 10.20.20.1 | DHCP clients |
 | 30 | BUSINESS | 10.20.30.0/24 | 10.20.30.1 | DHCP clients |
 | 40 | SERVERS | 10.20.40.0/24 | 10.20.40.1 | Static addressing |
-| 50 | DMZ | 10.20.50.0/24 | 10.20.50.1 | Static addressing |
+| 50 | DMZ | 10.20.51.0/24 | 10.20.51.1 | Static addressing |
 | 60 | MONITORING | 10.20.60.0/24 | 10.20.60.1 | Static addressing |
 | 70 | BACKUP | 10.20.70.0/24 | 10.20.70.1 | Static addressing |
 | 80 | GUEST | 10.20.80.0/24 | 10.20.80.1 | DHCP clients |
-| 99 | VPN | 10.20.99.0/24 | 10.20.99.1 | VPN-managed addressing |
+
 
 ## 4. Client VLANs
 
@@ -115,18 +115,23 @@ VLAN 10 is reserved for infrastructure administration.
 Infrastructure devices should use static addresses or DHCP reservations.
 Uncontrolled dynamic allocation is discouraged.
 
-## 7. VPN VLAN
+## 7. Routed LAN and WireGuard networks
 
-VLAN 99 is dedicated to remote VPN access.
+The OPNsense LAN management network is separate from the VLAN
+architecture:
 
 - Subnet: 10.20.99.0/24
-- Gateway target: 10.20.99.1
-- Infrastructure allocation: 10.20.99.2 - 10.20.99.9
-- VPN peer allocation: 10.20.99.10 - 10.20.99.199
-- Future reservations: 10.20.99.200 - 10.20.99.254
+- OPNsense gateway: 10.20.99.1
 
-VPN peer addresses are managed by the VPN configuration.
-They must not overlap with addresses assigned to other devices.
+WireGuard remote access uses its own routed network, not VLAN 99:
+
+- Subnet: 10.20.50.0/24
+- Current WireGuard interface address: 10.20.50.1
+- Peer allocation and routing are managed by WireGuard.
+
+Neither network may overlap with a VLAN subnet or another routed
+network. These values describe the intended addressing architecture;
+they do not imply that all peer or firewall settings are deployed.
 
 ## 8. TITAN provisioning rules
 

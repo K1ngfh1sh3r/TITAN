@@ -1,4 +1,3 @@
-
 """Tests for the OPNsense CLI commands."""
 
 from pathlib import Path
@@ -19,6 +18,7 @@ from titan.providers.opnsense.client import (
     OPNsenseConnectionError,
     OPNsenseError,
 )
+from titan.providers.opnsense.firewall import OPNsenseFirewallProvider
 
 runner = CliRunner()
 CONFIG = Path("config/titan.example.yaml")
@@ -635,3 +635,156 @@ def test_create_vlans_requires_credentials(monkeypatch) -> None:
 
     assert result.exit_code == 1
     assert "OPNsense API credentials are missing" in result.output
+
+def test_firewall_discover_displays_inventory(monkeypatch) -> None:
+    set_credentials(monkeypatch)
+
+    FakeOPNsenseClient.requested_paths = []
+    FakeOPNsenseClient.error = None
+    FakeOPNsenseClient.response = {
+        "total": 2,
+        "rowCount": 2,
+        "current": 1,
+        "rows": [
+            {
+                "uuid": "466771ee-44d3-43b6-98f3-595455689285",
+                "enabled": "1",
+                "action": "pass",
+                "interface": "opt1",
+                "direction": "in",
+                "ipprotocol": "inet",
+                "protocol": "TCP",
+                "source_net": "10.20.10.110/32",
+                "destination_net": "192.168.1.70/32",
+                "destination_port": "8006",
+                "sort_order": "400000.0000211",
+                "description": "Allow IT admin to Proxmox GUI",
+                "is_automatic": False,
+                "legacy": False,
+            },
+            {
+                "uuid": "02f4bab031b57d1e30553ce08e0ec131",
+                "enabled": "1",
+                "action": "block",
+                "interface": None,
+                "direction": "in",
+                "ipprotocol": "inet",
+                "protocol": "",
+                "source_net": None,
+                "destination_net": None,
+                "destination_port": None,
+                "sort_order": "000001.1000001",
+                "description": "Automatic system rule",
+                "is_automatic": True,
+                "legacy": True,
+            },
+        ],
+    }
+
+    monkeypatch.setattr(main, "OPNsenseClient", FakeOPNsenseClient)
+
+    result = runner.invoke(
+        main.app,
+        ["opnsense", "firewall", "discover", "--config", str(CONFIG)],
+    )
+
+    assert result.exit_code == 0
+    assert "Firewall discovery successful" in result.output
+    assert "Read-only operation" in result.output
+    assert "Total API rules" in result.output
+    assert "Allow IT admin to Proxmox GUI" in result.output
+    assert "Automatic" in result.output
+    assert "Non-automatic" in result.output
+
+    assert FakeOPNsenseClient.requested_paths == [
+        OPNsenseFirewallProvider.SEARCH_RULE_PATH,
+    ]
+
+
+def test_firewall_discover_preserves_unclassified_rules(monkeypatch) -> None:
+    set_credentials(monkeypatch)
+
+    FakeOPNsenseClient.requested_paths = []
+    FakeOPNsenseClient.error = None
+    FakeOPNsenseClient.response = {
+        "total": 1,
+        "rowCount": 1,
+        "current": 1,
+        "rows": [
+            {
+                "uuid": "02f4bab031b57d1e30553ce08e0ec131",
+                "enabled": "1",
+                "action": "block",
+                "is_automatic": None,
+                "legacy": None,
+            },
+        ],
+    }
+
+    monkeypatch.setattr(main, "OPNsenseClient", FakeOPNsenseClient)
+
+    result = runner.invoke(
+        main.app,
+        ["opnsense", "firewall", "discover", "--config", str(CONFIG)],
+    )
+
+    assert result.exit_code == 0
+    assert "Unclassified" in result.output
+    assert "Non-automatic" not in result.output
+
+
+def test_firewall_discover_handles_api_error(monkeypatch) -> None:
+    set_credentials(monkeypatch)
+
+    FakeOPNsenseClient.requested_paths = []
+    FakeOPNsenseClient.error = OPNsenseAPIError("HTTP 403")
+
+    monkeypatch.setattr(main, "OPNsenseClient", FakeOPNsenseClient)
+
+    result = runner.invoke(
+        main.app,
+        ["opnsense", "firewall", "discover", "--config", str(CONFIG)],
+    )
+
+    assert result.exit_code == 1
+    assert "OPNsense firewall discovery failed" in result.output
+
+
+def test_firewall_discover_warns_on_incomplete_inventory(monkeypatch) -> None:
+    set_credentials(monkeypatch)
+
+    FakeOPNsenseClient.requested_paths = []
+    FakeOPNsenseClient.error = None
+    FakeOPNsenseClient.response = {
+        "total": 2,
+        "rowCount": 1,
+        "current": 1,
+        "rows": [
+            {
+                "uuid": "466771ee-44d3-43b6-98f3-595455689285",
+                "enabled": "1",
+                "action": "pass",
+                "description": "Test firewall rule",
+                "is_automatic": False,
+            },
+        ],
+    }
+
+    monkeypatch.setattr(main, "OPNsenseClient", FakeOPNsenseClient)
+
+    result = runner.invoke(
+        main.app,
+        ["opnsense", "firewall", "discover", "--config", str(CONFIG)],
+    )
+
+    assert result.exit_code == 0
+    output = " ".join(result.output.split())
+
+    assert "WARNING" in output
+    assert "may be incomplete" in output
+    assert "No pagination is currently implemented" in output
+    assert "Actually returned" in output
+    assert "API rowCount" in output
+    assert FakeOPNsenseClient.requested_paths == [
+        OPNsenseFirewallProvider.SEARCH_RULE_PATH,
+    ]

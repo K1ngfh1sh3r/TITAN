@@ -19,8 +19,8 @@ from titan.providers.opnsense.network import OPNsenseNetworkInventory
 def network_config() -> NetworkConfig:
     return NetworkConfig(
         default_deny=True,
-        lan_subnet="10.20.1.0/24",
-        wireguard_subnet="10.20.100.0/24",
+        lan_subnet="10.20.99.0/24",
+        wireguard_subnet="10.20.50.0/24",
         vlans=[
             {"id": 10, "name": "MANAGEMENT", "subnet": "10.20.10.0/24",
              "purpose": "Infrastructure administration"},
@@ -30,7 +30,7 @@ def network_config() -> NetworkConfig:
              "purpose": "Business workstations"},
             {"id": 40, "name": "SERVERS", "subnet": "10.20.40.0/24",
              "purpose": "Internal servers"},
-            {"id": 50, "name": "DMZ", "subnet": "10.20.50.0/24",
+            {"id": 50, "name": "DMZ", "subnet": "10.20.51.0/24",
              "purpose": "Exposed services"},
             {"id": 60, "name": "MONITORING", "subnet": "10.20.60.0/24",
              "purpose": "Monitoring and centralized logs"},
@@ -38,8 +38,6 @@ def network_config() -> NetworkConfig:
              "purpose": "Backup infrastructure"},
             {"id": 80, "name": "GUEST", "subnet": "10.20.80.0/24",
              "purpose": "Guest network"},
-            {"id": 99, "name": "VPN", "subnet": "10.20.99.0/24",
-             "purpose": "WireGuard remote access"},
         ],
     )
 
@@ -47,9 +45,20 @@ def make_inventory(
     records: list[dict[str, Any]],
     interfaces_info: dict[str, Any] | None = None,
 ) -> OPNsenseNetworkInventory:
+    info = dict(interfaces_info or {})
+    rows = list(info.get("rows", []))
+    rows.append(
+        {
+            "device": "vtnet1",
+            "enabled": True,
+            "status": "up",
+        }
+    )
+    info["rows"] = rows
+
     return OPNsenseNetworkInventory(
         interfaces_export={},
-        interfaces_info=interfaces_info if interfaces_info is not None else {},
+        interfaces_info=info,
         assignments={},
         vlans={"vlan": {"vlan": records}},
     )
@@ -134,9 +143,9 @@ def test_builds_plan_for_missing_vlans(
 ) -> None:
     plan = build_vlan_creation_plan(network_config, make_inventory(existing_vlans))
 
-    assert [item.tag for item in plan.creations] == [50, 60, 70, 80, 99]
+    assert [item.tag for item in plan.creations] == [50, 60, 70, 80]
     assert [item.device for item in plan.creations] == [
-        "vlan05", "vlan06", "vlan07", "vlan08", "vlan09"
+        "vlan05", "vlan06", "vlan07", "vlan08"
     ]
     assert all(item.parent_interface == "vtnet1" for item in plan.creations)
     assert all(item.proto == "802.1q" for item in plan.creations)
@@ -154,7 +163,6 @@ def test_builds_expected_descriptions(
         "VLAN60_MONITORING",
         "VLAN70_BACKUP",
         "VLAN80_GUEST",
-        "VLAN99_VPN",
     ]
 
 
@@ -178,7 +186,6 @@ def test_returns_empty_plan_when_all_vlans_exist(
                 (60, "MONITORING"),
                 (70, "BACKUP"),
                 (80, "GUEST"),
-                (99, "VPN"),
             ],
             start=1,
         )
@@ -203,7 +210,7 @@ def test_skips_existing_vlan_without_recreating_it(
     plan = build_vlan_creation_plan(network_config, make_inventory(existing_vlans))
 
     assert 50 not in [item.tag for item in plan.creations]
-    assert [item.tag for item in plan.creations] == [60, 70, 80, 99]
+    assert [item.tag for item in plan.creations] == [60, 70, 80]
 
 def test_resolves_automatic_protocol_as_8021q(
     network_config: NetworkConfig,
@@ -230,7 +237,7 @@ def test_resolves_automatic_protocol_as_8021q(
 
     plan = build_vlan_creation_plan(network_config, inventory)
 
-    assert [item.tag for item in plan.creations] == [50, 60, 70, 80, 99]
+    assert [item.tag for item in plan.creations] == [50, 60, 70, 80]
 
 
 def test_rejects_automatic_protocol_resolved_as_8021ad(
@@ -505,7 +512,13 @@ def test_rejects_existing_vlan_configuration_conflict(
     existing_vlans["uuid-50"] = make_vlan_record(50, "vlan05", "DMZ")
     existing_vlans["uuid-50"][field] = value
 
-    with pytest.raises(ValueError, match="conflicts with TITAN configuration"):
+    expected_error = (
+        "existing VLANs use multiple"
+        if field == "if"
+        else "conflicts with TITAN configuration"
+    )
+
+    with pytest.raises(ValueError, match=expected_error):
         build_vlan_creation_plan(network_config, make_inventory(existing_vlans))
 
 
@@ -540,6 +553,25 @@ def test_rejects_duplicate_existing_device_names(
 
     with pytest.raises(ValueError, match="Duplicate VLAN device"):
         build_vlan_creation_plan(network_config, make_inventory(existing_vlans))
+
+
+def test_rejects_multiple_vlan_parents_even_when_explicitly_configured(
+    network_config: NetworkConfig,
+    existing_vlans: dict[str, dict[str, Any]],
+) -> None:
+    existing_vlans["uuid-200"] = make_vlan_record(
+        200,
+        "vlan20",
+        "EXTRA",
+        parent="vtnet0",
+    )
+
+    with pytest.raises(ValueError, match="existing VLANs use multiple"):
+        build_vlan_creation_plan(
+            network_config,
+            make_inventory(existing_vlans),
+            parent_interface="vtnet1",
+        )
 
 
 def test_normalizes_parent_interface_whitespace(

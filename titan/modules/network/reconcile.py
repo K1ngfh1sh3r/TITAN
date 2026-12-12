@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from titan.core.config import NetworkConfig
+from titan.modules.network.planner import resolve_vlan_parent_interface
 from titan.providers.opnsense.network import OPNsenseNetworkInventory
 
 DriftStatus = Literal["MATCH", "MISSING", "MISMATCH", "WARNING"]
@@ -42,7 +43,7 @@ class NetworkDriftReport:
 
 
 def _interface_rows(payload: Any) -> list[dict[str, Any]]:
-    """Extract interface rows from the OPNsense runtime response."""
+    """Extract and validate interface rows from the OPNsense runtime response."""
     if isinstance(payload, dict):
         rows = payload.get("rows")
     else:
@@ -51,7 +52,13 @@ def _interface_rows(payload: Any) -> list[dict[str, Any]]:
     if not isinstance(rows, list):
         raise ValueError("Unexpected OPNsense interfaces_info response.")
 
-    return [row for row in rows if isinstance(row, dict)]
+    if any(not isinstance(row, dict) for row in rows):
+        raise ValueError(
+            "Invalid OPNsense interfaces_info response: "
+            "every interface row must be an object."
+        )
+
+    return rows
 
 
 def _interface_network(row: dict[str, Any]) -> ipaddress.IPv4Network | None:
@@ -130,27 +137,74 @@ def _interface_address(row: dict[str, Any]) -> ipaddress.IPv4Address | None:
 def reconcile_network(
     config: NetworkConfig,
     inventory: OPNsenseNetworkInventory,
-    parent_interface: str = "vtnet1",
+    parent_interface: str | None = None,
 ) -> NetworkDriftReport:
     """Compare configured TITAN VLANs with the live OPNsense interface state."""
     rows = _interface_rows(inventory.interfaces_info)
+    resolved_parent = resolve_vlan_parent_interface(
+        config,
+        inventory,
+        parent_interface,
+    )
     findings: list[NetworkDrift] = []
 
     vlan_interfaces: dict[int, dict[str, Any]] = {}
+    duplicate_vlan_tags: set[int] = set()
+
     for row in rows:
-        vlan = row.get("vlan")
-        if not isinstance(vlan, dict):
+        if "vlan" not in row or row["vlan"] is None:
             continue
 
+        vlan = row["vlan"]
+        if not isinstance(vlan, dict):
+            raise ValueError(
+                "Invalid OPNsense VLAN interface: the vlan field must be an object."
+            )
+
+        raw_tag = vlan.get("tag")
+        if isinstance(raw_tag, bool) or not isinstance(raw_tag, (str, int)):
+            raise ValueError(f"Invalid VLAN tag in OPNsense runtime interface: {raw_tag!r}")
+
         try:
-            tag = int(vlan["tag"])
-        except (KeyError, TypeError, ValueError):
+            tag = int(raw_tag)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid VLAN tag in OPNsense runtime interface: {raw_tag!r}"
+            ) from exc
+
+        if not 1 <= tag <= 4094:
+            raise ValueError(f"Invalid VLAN tag in OPNsense runtime interface: {tag}")
+
+        parent = vlan.get("parent")
+        if not isinstance(parent, str) or not parent.strip():
+            raise ValueError(f"Invalid VLAN parent interface for tag {tag}")
+
+        device = row.get("device")
+        if not isinstance(device, str) or not device.strip():
+            raise ValueError(f"Invalid VLAN device name for tag {tag}")
+
+        if tag in vlan_interfaces:
+            duplicate_vlan_tags.add(tag)
             continue
 
         vlan_interfaces[tag] = row
 
     for desired in config.vlans:
         subnet = ipaddress.ip_network(str(desired.subnet), strict=True)
+
+        if desired.id in duplicate_vlan_tags:
+            findings.append(
+                NetworkDrift(
+                    status="MISMATCH",
+                    subject=f"VLAN {desired.id} interface ambiguity",
+                    message=(
+                        f"Multiple OPNsense interfaces report VLAN tag {desired.id}; "
+                        "the actual interface configuration is ambiguous."
+                    ),
+                )
+            )
+            continue
+
         actual = vlan_interfaces.get(desired.id)
 
         if actual is None:
@@ -170,14 +224,14 @@ def reconcile_network(
         actual_network = _interface_network(actual)
         actual_address = _interface_address(actual)
 
-        if actual_parent != parent_interface:
+        if actual_parent != resolved_parent:
             findings.append(
                 NetworkDrift(
                     status="MISMATCH",
                     subject=f"VLAN {desired.id} parent",
                     message=(
                         f"{device} uses parent {actual_parent!r}; "
-                        f"expected {parent_interface!r}."
+                        f"expected {resolved_parent!r}."
                     ),
                 )
             )

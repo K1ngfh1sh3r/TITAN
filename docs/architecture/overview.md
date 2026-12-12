@@ -53,12 +53,12 @@ flowchart TB
 
         subgraph PROVIDERS["Infrastructure Providers"]
             PROX["Proxmox Provider<br/>API client"]
-            OPN["OPNsense Provider<br/>Planned"]
+            OPN["OPNsense Provider<br/>Partial"]
         end
 
-        subgraph MODULES["Functional Modules — Planned"]
-            NET["Network"]
-            VIRT["Virtualization"]
+        subgraph MODULES["Functional Modules"]
+            NET["Network<br/>Partial"]
+            VIRT["Virtualization<br/>Partial"]
             ID["Identity"]
             VPN["VPN"]
             MON["Monitoring"]
@@ -124,13 +124,12 @@ Current responsibilities:
 
 Location: `titan/orchestrator/`
 
-The orchestrator is intended to coordinate infrastructure deployment
-and configuration workflows.
+The orchestrator package is intended to coordinate infrastructure
+deployment and configuration workflows across providers and modules.
 
-It will progressively connect providers and functional modules.
-
-**Status:** architecture placeholder; orchestration workflows are not
-implemented yet.
+**Status:** scaffolded. The VM provisioning workflow is implemented
+within the virtualization module, but the global orchestration engine
+and cross-module workflows remain planned.
 
 ### 4.4 Infrastructure providers
 
@@ -142,24 +141,35 @@ Providers abstract communication with external infrastructure platforms.
 
 Location: `titan/providers/proxmox/`
 
-The Proxmox provider currently includes an HTTP API client.
+The Proxmox provider includes an authenticated HTTP API client and VM provisioning capabilities.
 
 Implemented capabilities include:
 
-- API communication.
-- TLS verification.
+- API communication and TLS verification.
 - Custom CA certificate support.
-- API version retrieval.
-- Cluster node retrieval.
+- API version and cluster node retrieval.
 - Error handling and connection timeouts.
+- VM template cloning and configuration.
+- Cloud-Init configuration and disk expansion.
+- Post-provisioning configuration verification.
 
 #### OPNsense
 
 Location: `titan/providers/opnsense/`
 
-The OPNsense provider is reserved for future API integration.
+The OPNsense provider communicates with the firewall through its API.
 
-**Status:** placeholder; API operations are not implemented yet.
+Implemented capabilities include:
+
+- API authentication and HTTP communication.
+- TLS certificate verification and custom CA support.
+- Interface, assignment and VLAN discovery.
+- Firewall rule discovery through the search endpoint.
+- Read-only network comparison and VLAN planning.
+- Creation of missing VLANs through the API.
+
+Firewall rule discovery is currently read-only. Rule creation, modification,
+deletion and policy reconciliation are not implemented.
 
 ### 4.5 Functional modules
 
@@ -169,14 +179,14 @@ Each module represents an infrastructure domain.
 
 | Module | Intended responsibility | Status |
 |---|---|---|
-| `network/` | VLANs, addressing and firewall rules | Planned |
-| `virtualization/` | Virtual machine lifecycle | Planned |
+| `network/` | Network discovery, VLAN planning and provisioning | Partial |
+| `virtualization/` | Template-based VM provisioning; full lifecycle planned | Partial |
 | `identity/` | Directory services and identity management | Planned |
 | `vpn/` | Remote access and WireGuard | Planned |
 | `monitoring/` | Monitoring and centralized logging | Planned |
 | `backup/` | Backup and restoration workflows | Planned |
 
-These directories currently provide the project structure only.
+The network module includes discovery, planning and provisioning capabilities. The virtualization module provides VM preflight checks and template-based provisioning. Identity, VPN, monitoring and backup currently provide the project structure for future implementation.
 
 ## 5. Configuration-driven architecture
 
@@ -209,9 +219,11 @@ proxmox:
 | TLS certificate verification | Implemented |
 | Proxmox connectivity diagnostics | Implemented |
 | Infrastructure orchestration | Planned |
-| OPNsense API integration | Planned |
-| Automated VLAN and firewall configuration | Planned |
-| Virtual machine provisioning | Planned |
+| OPNsense API client and network discovery | Implemented |
+| OPNsense VLAN planning and provisioning | Implemented |
+| OPNsense firewall rule discovery | Partial (read-only) |
+| Firewall policy enforcement and reconciliation | Planned |
+| VM provisioning from templates | Implemented |
 | Identity services deployment | Planned |
 | VPN deployment | Planned |
 | Monitoring and centralized logging | Planned |
@@ -229,11 +241,11 @@ The planned network segmentation includes:
 | 20 | DEVELOPMENT | 10.20.20.0/24 |
 | 30 | BUSINESS | 10.20.30.0/24 |
 | 40 | SERVERS | 10.20.40.0/24 |
-| 50 | DMZ | 10.20.50.0/24 |
+| 50 | DMZ | 10.20.51.0/24 |
 | 60 | MONITORING | 10.20.60.0/24 |
 | 70 | BACKUP | 10.20.70.0/24 |
 | 80 | GUEST | 10.20.80.0/24 |
-| 99 | VPN | 10.20.99.0/24 |
+
 
 This network design is defined in the example configuration.
 Its automated deployment is part of the project roadmap.

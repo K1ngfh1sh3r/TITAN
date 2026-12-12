@@ -59,10 +59,12 @@ The initial development phase focuses on the Python foundation and secure Proxmo
 | Proxmox TLS certificate verification | Implemented |
 | Proxmox API connectivity diagnostics | Implemented |
 | Unit tests | Implemented |
-| Automated Proxmox provisioning | Planned |
-| OPNsense API integration | Planned |
-| VLAN and firewall automation | Planned |
-| Virtual machine orchestration | Planned |
+| Proxmox VM provisioning from templates | Implemented |
+| OPNsense API client and network discovery | Implemented |
+| OPNsense VLAN planning and provisioning | Implemented |
+| OPNsense firewall rule discovery | Partial (read-only) |
+| Firewall policy enforcement and reconciliation | Planned |
+| Full virtual machine lifecycle orchestration | Planned |
 | Identity and directory services | Planned |
 | WireGuard deployment | Planned |
 | Monitoring and centralized logging | Planned |
@@ -94,11 +96,11 @@ TITAN uses a segmented network architecture based on dedicated VLANs.
 | 20 | DEVELOPMENT | `10.20.20.0/24` | Development workstations |
 | 30 | BUSINESS | `10.20.30.0/24` | Business workstations |
 | 40 | SERVERS | `10.20.40.0/24` | Internal servers |
-| 50 | DMZ | `10.20.50.0/24` | Exposed services |
+| 50 | DMZ | `10.20.51.0/24` | Exposed services |
 | 60 | MONITORING | `10.20.60.0/24` | Monitoring and centralized logs |
 | 70 | BACKUP | `10.20.70.0/24` | Backup infrastructure |
 | 80 | GUEST | `10.20.80.0/24` | Guest network |
-| 99 | VPN | `10.20.99.0/24` | WireGuard remote access |
+
 
 OPNsense is intended to provide routing, firewall enforcement and inter-VLAN segmentation.
 
@@ -374,15 +376,22 @@ The project is being developed incrementally.
 - [x] Command-line interface foundation.
 - [x] YAML configuration management.
 - [x] Configuration validation.
-- [x] Proxmox read-only API client.
+- [x] Proxmox API client for version and node diagnostics.
 - [x] TLS certificate verification.
 - [x] Proxmox API diagnostics.
 - [x] Initial unit test suite.
-- [ ] Proxmox resource provisioning.
-- [ ] OPNsense API integration.
-- [ ] VLAN and firewall automation.
-- [ ] Cloud-init integration.
-- [ ] Virtual machine orchestration.
+- [ ] Automated Proxmox hypervisor preparation and resource discovery.
+- [x] Proxmox VM provisioning from templates.
+- [x] VM preflight and post-provisioning verification.
+- [x] OPNsense API client and authentication.
+- [x] OPNsense interface, assignment and VLAN discovery.
+- [x] OPNsense network comparison and VLAN planning.
+- [x] OPNsense VLAN provisioning.
+- [x] OPNsense firewall rule discovery (read-only).
+- [ ] Firewall rule creation, modification and deletion.
+- [ ] Firewall policy enforcement and reconciliation.
+- [x] Cloud-Init configuration (user, SSH key and networking).
+- [ ] Full virtual machine lifecycle orchestration.
 - [ ] Identity and directory services.
 - [ ] WireGuard deployment.
 - [ ] Monitoring and centralized logging.

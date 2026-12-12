@@ -15,8 +15,8 @@ def network_config() -> NetworkConfig:
     return NetworkConfig.model_validate(
         {
             "default_deny": True,
-            "lan_subnet": "10.20.1.0/24",
-            "wireguard_subnet": "10.20.100.0/24",
+            "lan_subnet": "10.20.99.0/24",
+            "wireguard_subnet": "10.20.50.0/24",
             "vlans": [
                 {
                     "id": 10,
@@ -31,10 +31,10 @@ def network_config() -> NetworkConfig:
                     "purpose": "Internal servers",
                 },
                 {
-                    "id": 99,
-                    "name": "VPN",
-                    "subnet": "10.20.99.0/24",
-                    "purpose": "WireGuard remote access",
+                    "id": 50,
+                    "name": "DMZ",
+                    "subnet": "10.20.51.0/24",
+                    "purpose": "Exposed services",
                 },
             ],
         }
@@ -81,8 +81,8 @@ def test_small_subnet_is_rejected() -> None:
     config = NetworkConfig.model_validate(
         {
             "default_deny": True,
-            "lan_subnet": "10.20.1.0/24",
-            "wireguard_subnet": "10.20.100.0/24",
+            "lan_subnet": "10.20.99.0/24",
+            "wireguard_subnet": "10.20.50.0/24",
             "vlans": [
                 {
                     "id": 40,

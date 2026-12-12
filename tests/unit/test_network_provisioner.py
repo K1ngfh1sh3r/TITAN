@@ -27,13 +27,13 @@ from titan.providers.opnsense.network import (
 def network_config() -> NetworkConfig:
     return NetworkConfig(
         default_deny=True,
-        lan_subnet="10.20.1.0/24",
-        wireguard_subnet="10.20.100.0/24",
+        lan_subnet="10.20.99.0/24",
+        wireguard_subnet="10.20.50.0/24",
         vlans=[
             {
                 "id": vlan_id,
                 "name": name,
-                "subnet": f"10.20.{vlan_id}.0/24",
+                "subnet": "10.20.51.0/24" if vlan_id == 50 else f"10.20.{vlan_id}.0/24",
                 "purpose": name,
             }
             for vlan_id, name in [
@@ -45,7 +45,6 @@ def network_config() -> NetworkConfig:
                 (60, "MONITORING"),
                 (70, "BACKUP"),
                 (80, "GUEST"),
-                (99, "VPN"),
             ]
         ],
     )
@@ -79,7 +78,15 @@ def make_inventory(
 ) -> OPNsenseNetworkInventory:
     return OPNsenseNetworkInventory(
         interfaces_export={},
-        interfaces_info={},
+        interfaces_info={
+            "rows": [
+                {
+                    "device": "vtnet1",
+                    "enabled": True,
+                    "status": "up",
+                }
+            ]
+        },
         assignments={},
         vlans={"vlan": {"vlan": records}},
     )
@@ -306,9 +313,9 @@ def test_provisions_multiple_vlans_sequentially(
 
     result = provisioner.provision(network_config, plan)
 
-    assert result.created == (50, 60, 70, 80, 99)
+    assert result.created == (50, 60, 70, 80)
     assert result.already_present == ()
-    assert len(client.post_calls) == 5
+    assert len(client.post_calls) == 4
 
 
 def test_empty_plan_does_not_call_api(
@@ -354,3 +361,27 @@ def test_stops_on_planning_drift(
         )
 
     assert client.post_calls == []
+
+
+def test_stops_before_post_when_vlan_parent_changes(
+    network_config: NetworkConfig,
+    provisioner_setup: tuple[
+        VLANProvisioner,
+        FakeClient,
+        FakeProvider,
+        VLANCreationPlan,
+    ],
+) -> None:
+    provisioner, client, provider, plan = provisioner_setup
+
+    for record in provider.records.values():
+        record["if"] = {"vtnet0": 1}
+
+    with pytest.raises(VLANProvisioningError, match="planning drift"):
+        provisioner.provision(
+            network_config,
+            VLANCreationPlan(plan.creations[:1]),
+        )
+
+    assert client.post_calls == []
+    assert provider.discovery_count == 1

@@ -78,7 +78,21 @@ class NetworkConfig(BaseModel):
     default_deny: bool = True
     lan_subnet: IPvAnyNetwork
     wireguard_subnet: IPvAnyNetwork
+    parent_interface: str | None = None
     vlans: list[VLANConfig]
+
+    @field_validator("parent_interface")
+    @classmethod
+    def validate_parent_interface(cls, value: str | None) -> str | None:
+        """Normalize and validate an optional VLAN parent interface."""
+        if value is None:
+            return None
+
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("VLAN parent interface cannot be empty")
+
+        return normalized
 
     @field_validator("vlans")
     @classmethod

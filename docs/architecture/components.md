@@ -31,11 +31,11 @@ future capabilities.
 |---|---|---|
 | Command-line interface | titan.cli | Implemented |
 | Configuration management | titan.core | Implemented |
-| Proxmox provider | titan.providers.proxmox | Implemented, read-only |
-| OPNsense provider | titan.providers.opnsense | Scaffolded |
+| Proxmox provider | titan.providers.proxmox | Partial (API diagnostics and VM provisioning) |
+| OPNsense provider | titan.providers.opnsense | Partially implemented |
 | Orchestrator | titan.orchestrator | Scaffolded |
-| Network module | titan.modules.network | Scaffolded |
-| Virtualization module | titan.modules.virtualization | Scaffolded |
+| Network module | titan.modules.network | Partially implemented |
+| Virtualization module | titan.modules.virtualization | Partially implemented |
 | Identity module | titan.modules.identity | Scaffolded |
 | VPN module | titan.modules.vpn | Scaffolded |
 | Monitoring module | titan.modules.monitoring | Scaffolded |
@@ -149,7 +149,7 @@ They isolate platform-specific API interactions from the CLI and future orchestr
 
 **Main file:** `titan/providers/proxmox/client.py`
 
-**Status:** Implemented, read-only.
+**Status:** Partially implemented.
 
 The Proxmox provider currently exposes the `ProxmoxClient` class.
 
@@ -190,7 +190,7 @@ A custom CA certificate cannot be used when TLS verification is disabled.
 | `get_version()` | `/version` | Retrieve Proxmox VE version |
 | `get_nodes()` | `/nodes` | Retrieve cluster nodes |
 
-The current provider does not create, modify or delete infrastructure resources.
+The ProxmoxClient API methods documented above are read-only. VM provisioning write operations are implemented separately through the virtualization module and its Proxmox provisioner. General-purpose resource management and full VM lifecycle operations remain planned.
 
 ### 5.2 Proxmox Error Handling
 
@@ -210,20 +210,21 @@ This separation allows higher layers to handle provider failures consistently.
 
 **Package:** `titan.providers.opnsense`
 
-**Status:** Scaffolded.
+**Status:** Partially implemented.
 
-The package exists but currently contains no implemented API client.
+The provider includes an authenticated API client with TLS verification
+and custom CA certificate support.
 
-Planned responsibilities include:
+Implemented responsibilities include:
 
-- OPNsense API authentication.
-- Firewall configuration.
-- VLAN management.
-- Interface management.
-- Firewall rule management.
-- Network service configuration.
+- API communication and error handling.
+- Interface, assignment and VLAN discovery.
+- Firewall rule discovery through the search endpoint.
+- Network inventory and VLAN planning support.
+- Creation of missing VLANs through the API.
 
-These capabilities are not currently implemented.
+Firewall rule discovery is read-only. Firewall rule creation, modification,
+deletion and policy reconciliation remain planned.
 
 ## 6. Orchestration Layer
 
@@ -252,19 +253,18 @@ No orchestration engine is currently implemented.
 Functional modules are intended to group infrastructure capabilities
 by responsibility.
 
-Each module currently contains only its package initialization file.
+The network module contains discovery, planning and provisioning logic. The virtualization module contains VM models, preflight checks and a template-based provisioning workflow. The identity, VPN, monitoring and backup modules currently provide their initial package structure.
 
 | Module | Package | Planned responsibility |
 |---|---|---|
-| Network | `titan.modules.network` | VLANs, addressing and firewall policies |
-| Virtualization | `titan.modules.virtualization` | VM provisioning and lifecycle |
+| Network | `titan.modules.network` | Network discovery, VLAN planning and provisioning; firewall policy automation remains planned |
+| Virtualization | `titan.modules.virtualization` | Template-based VM provisioning; full lifecycle planned |
 | Identity | `titan.modules.identity` | Directory services and identity management |
 | VPN | `titan.modules.vpn` | WireGuard deployment and configuration |
 | Monitoring | `titan.modules.monitoring` | Monitoring, metrics and centralized logging |
 | Backup | `titan.modules.backup` | Backup, retention and restoration |
 
-These modules are architectural placeholders.
-Their infrastructure operations are not yet implemented.
+The network and virtualization modules are partially implemented. The identity, VPN, monitoring and backup modules remain architectural placeholders whose infrastructure operations are not yet implemented.
 
 ## 8. Security and Validation Packages
 
@@ -356,7 +356,7 @@ The current test suite covers:
 - Authentication and error handling.
 - TLS verification and timeout handling.
 
-The current test suite contains 24 collected tests.
+The test suite includes automated unit tests covering the implemented configuration, provider, networking and virtualization-related functionality.
 
 Tests are organized under the `tests/unit/` directory.
 
@@ -368,11 +368,11 @@ The architecture will evolve incrementally.
 |---|---|---|
 | CLI | Implemented | Extend command coverage |
 | Core configuration | Implemented | Extend infrastructure models |
-| Proxmox provider | Read-only implementation | Add resource management |
-| OPNsense provider | Scaffolded | Implement API client |
+| Proxmox provider | Partial (diagnostics and VM provisioning) | Extend general-purpose resource management |
+| OPNsense provider | Partial | Extend API coverage and firewall operations |
 | Orchestrator | Scaffolded | Implement execution engine |
-| Network module | Scaffolded | Automate VLANs and firewall policies |
-| Virtualization module | Scaffolded | Automate VM lifecycle |
+| Network module | Partial | Extend network reconciliation and firewall policy automation |
+| Virtualization module | Partial | Extend VM lifecycle management |
 | Identity module | Scaffolded | Deploy directory services |
 | VPN module | Scaffolded | Automate WireGuard |
 | Monitoring module | Scaffolded | Deploy monitoring and logging |

@@ -117,7 +117,7 @@ Stop execution if:
 
 ### 6.4 Current Implementation
 
-The Proxmox provider currently supports read-only API operations:
+The ProxmoxClient currently exposes read-only API operations for version and node retrieval. VM provisioning write operations are implemented separately through the virtualization module:
 
 - Retrieve Proxmox version.
 - Retrieve cluster nodes.
@@ -165,21 +165,30 @@ Create the network architecture and enforce segmentation policies.
 | 20 | DEVELOPMENT | 10.20.20.0/24 |
 | 30 | BUSINESS | 10.20.30.0/24 |
 | 40 | SERVERS | 10.20.40.0/24 |
-| 50 | DMZ | 10.20.50.0/24 |
+| 50 | DMZ | 10.20.51.0/24 |
 | 60 | MONITORING | 10.20.60.0/24 |
 | 70 | BACKUP | 10.20.70.0/24 |
 | 80 | GUEST | 10.20.80.0/24 |
-| 99 | VPN | 10.20.99.0/24 |
 
-### 8.3 Planned Operations
 
-- Configure Proxmox network bridges and VLAN connectivity.
-- Connect to the OPNsense API.
-- Create VLAN interfaces.
-- Configure interface assignments.
-- Configure firewall rules.
-- Apply default-deny policies.
-- Validate network segmentation.
+### 8.3 Operations
+
+**Implemented:**
+
+- Connect to the OPNsense API with authenticated HTTPS requests.
+- Discover interfaces, interface assignments and existing VLANs.
+- Compare the live network inventory with the desired TITAN configuration.
+- Plan missing VLANs before applying changes.
+- Create missing VLANs through the OPNsense API.
+- Discover firewall rules in read-only mode.
+
+**Still planned:**
+
+- Configure Proxmox network bridges and VLAN connectivity automatically.
+- Automate interface assignment changes.
+- Create, modify and delete firewall rules.
+- Apply and reconcile default-deny policies.
+- Validate segmentation through end-to-end network tests.
 
 ### 8.4 Safety Requirements
 
@@ -190,7 +199,10 @@ Create the network architecture and enforce segmentation policies.
 
 ### 8.5 Implementation Status
 
-Planned. Network orchestration and OPNsense automation are not yet implemented.
+Partially implemented. OPNsense API access, network discovery, VLAN planning,
+VLAN provisioning and read-only firewall rule discovery are available.
+Automated firewall policy enforcement, full network reconciliation and
+end-to-end segmentation validation remain planned.
 
 ## 9. Phase 6 - Virtual Machine Provisioning
 
@@ -198,16 +210,23 @@ Planned. Network orchestration and OPNsense automation are not yet implemented.
 
 Provision the virtual machines required by the target infrastructure.
 
-### 9.2 Planned Operations
+### 9.2 Implemented and Planned Operations
 
-- Select the appropriate VM template or installation image.
-- Allocate CPU and memory.
-- Allocate storage.
-- Configure virtual network interfaces.
-- Assign VLANs.
-- Configure VM identifiers and names.
-- Create and start virtual machines.
-- Verify VM state and network connectivity.
+**Implemented:**
+
+- Validate VM specifications and Proxmox prerequisites without changes.
+- Clone a full VM from an existing Proxmox template.
+- Configure VM name, CPU, memory and network bridge/VLAN.
+- Configure Cloud-Init user, SSH key, IP mode and optional DNS servers.
+- Grow the primary disk when the requested size exceeds its current size.
+- Wait for asynchronous Proxmox tasks and verify the resulting configuration.
+- Keep the provisioned VM stopped for an explicit, separate start decision.
+
+**Still planned:**
+
+- Automatically prepare the Proxmox hypervisor and create required templates.
+- Manage the complete VM lifecycle, including start, stop, update and deletion.
+- Verify guest operating system readiness and end-to-end network connectivity.
 
 ### 9.3 Safety Requirements
 
@@ -218,7 +237,7 @@ Provision the virtual machines required by the target infrastructure.
 
 ### 9.4 Implementation Status
 
-Planned. Automated VM provisioning is not yet implemented.
+Partially implemented. TITAN supports VM preflight, template cloning, resource and network configuration, Cloud-Init, disk expansion and post-provisioning verification. The VM remains stopped after provisioning. Automated hypervisor preparation and full VM lifecycle management remain planned.
 
 ## 10. Phase 7 - Identity and Infrastructure Services
 
@@ -401,9 +420,12 @@ All deployment phases must follow these requirements:
 | Proxmox version retrieval | Implemented |
 | Proxmox node retrieval | Implemented |
 | Hypervisor preparation | Planned |
-| OPNsense automation | Planned |
-| VLAN and firewall deployment | Planned |
-| VM provisioning | Planned |
+| OPNsense API access and network discovery | Implemented |
+| OPNsense VLAN planning and provisioning | Implemented |
+| OPNsense firewall rule discovery | Partial (read-only) |
+| Firewall policy enforcement and reconciliation | Planned |
+| VM provisioning from templates | Implemented |
+| Full VM lifecycle management | Planned |
 | Identity services | Planned |
 | VPN deployment | Planned |
 | Monitoring and logging | Planned |

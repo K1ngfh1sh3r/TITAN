@@ -25,6 +25,7 @@ from titan.modules.virtualization import (
 from titan.modules.virtualization.preflight import build_proxmox_preflight
 from titan.orchestrator import StepStatus
 from titan.providers.opnsense.client import OPNsenseClient, OPNsenseError
+from titan.providers.opnsense.firewall import OPNsenseFirewallProvider
 from titan.providers.opnsense.network import OPNsenseNetworkProvider
 from titan.providers.proxmox.client import ProxmoxClient, ProxmoxError
 from titan.providers.proxmox.provisioner import ProxmoxProvisioner
@@ -59,10 +60,17 @@ opnsense_network_app = typer.Typer(
     no_args_is_help=True,
 )
 
+opnsense_firewall_app = typer.Typer(
+    name="firewall",
+    help="Discover and inspect OPNsense firewall rules.",
+    no_args_is_help=True,
+)
+
 app.add_typer(proxmox_app, name="proxmox")
 app.add_typer(vm_app, name="vm")
 app.add_typer(opnsense_app, name="opnsense")
 opnsense_app.add_typer(opnsense_network_app, name="network")
+opnsense_app.add_typer(opnsense_firewall_app, name="firewall")
 
 console = Console()
 
@@ -1123,3 +1131,138 @@ def opnsense_network_create_vlans(
         console.print("[red]OPNsense VLAN provisioning failed.[/red]")
         console.print(str(exc))
         raise typer.Exit(code=1) from exc
+
+@opnsense_firewall_app.command("discover")
+def opnsense_firewall_discover(
+    config_path: Annotated[
+        Path,
+        typer.Option("--config", "-c", help="Path to the TITAN configuration file."),
+    ] = Path("config/titan.yaml"),
+) -> None:
+    """Discover OPNsense firewall rules without modifying configuration."""
+
+    api_key = os.getenv("TITAN_OPNSENSE_API_KEY")
+    api_secret = os.getenv("TITAN_OPNSENSE_API_SECRET")
+
+    try:
+        config = load_config(config_path)
+    except FileNotFoundError:
+        console.print(f"[red]Configuration file not found: {config_path}[/red]")
+        raise typer.Exit(code=1) from None
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        console.print(f"[red]Configuration validation failed: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        console.print(f"[red]Unable to read configuration: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if config.opnsense is None:
+        console.print("[red]OPNsense configuration is missing.[/red]")
+        raise typer.Exit(code=1)
+
+    if not api_key or not api_secret:
+        console.print("[red]OPNsense API credentials are missing.[/red]")
+        raise typer.Exit(code=1)
+
+    try:
+        with OPNsenseClient(
+            config=config.opnsense,
+            api_key=api_key,
+            api_secret=api_secret,
+        ) as client:
+            provider = OPNsenseFirewallProvider(client)
+            inventory = provider.discover()
+
+    except OPNsenseError as exc:
+        console.print(f"[red]OPNsense firewall discovery failed: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    except ValueError as exc:
+        console.print(f"[red]Invalid firewall response: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    automatic_count = sum(rule.is_automatic is True for rule in inventory.rules)
+    non_automatic_count = sum(rule.is_automatic is False for rule in inventory.rules)
+    unclassified_count = sum(rule.is_automatic is None for rule in inventory.rules)
+
+    console.print("\n[bold]OPNsense Firewall Discovery[/bold]")
+    console.print("[green]Firewall discovery successful.[/green]")
+    console.print("[yellow]Read-only operation: no changes were made.[/yellow]")
+
+    summary = Table(title="Firewall Inventory")
+    summary.add_column("Metric")
+    summary.add_column("Value", justify="right")
+
+    summary.add_row("Total API rules", str(inventory.total))
+    summary.add_row("API rowCount", str(inventory.row_count))
+    summary.add_row("Actually returned", str(len(inventory.rules)))
+    summary.add_row("Current page", str(inventory.current))
+    summary.add_row("Automatic rules", str(automatic_count))
+    summary.add_row("Explicitly non-automatic", str(non_automatic_count))
+    summary.add_row("Unclassified rules", str(unclassified_count))
+
+    console.print(summary)
+
+    if inventory.is_complete:
+        console.print(
+            "[green]The API response reports all rules in the inventory.[/green]"
+        )
+    else:
+        console.print(
+            "[yellow]WARNING: The returned rules may be incomplete. "
+            "No pagination is currently implemented.[/yellow]"
+        )
+
+    console.print("\n[bold]Firewall Rules[/bold]")
+
+    for index, rule in enumerate(inventory.rules, start=1):
+        if rule.enabled == "1":
+            status = "ENABLED"
+        elif rule.enabled == "0":
+            status = "DISABLED"
+        else:
+            status = "UNKNOWN"
+
+        if rule.is_automatic is True:
+            classification = "Automatic"
+        elif rule.is_automatic is False:
+            classification = "Non-automatic"
+        else:
+            classification = "Unclassified"
+
+        protocol_parts = [
+            value
+            for value in (rule.ipprotocol, rule.protocol)
+            if value
+        ]
+        protocol = "/".join(protocol_parts) or "—"
+
+        destination = rule.destination_net or "—"
+        if rule.destination_port:
+            destination = f"{destination}:{rule.destination_port}"
+
+        description = rule.description or "—"
+
+        console.print(
+            f"[{index}] {description}",
+            markup=False,
+            soft_wrap=True,
+        )
+        console.print(
+            (
+                f"    UUID: {rule.uuid} | Order: {rule.sort_order or '—'}"
+                f" | Status: {status} | Action: {rule.action or '—'}"
+            ),
+            markup=False,
+            soft_wrap=True,
+        )
+        console.print(
+            (
+                f"    Interface: {rule.interface or '—'}"
+                f" | Protocol: {protocol}"
+                f" | Source: {rule.source_net or '—'}"
+                f" | Destination: {destination}"
+                f" | Type: {classification}"
+            ),
+            markup=False,
+            soft_wrap=True,
+        )

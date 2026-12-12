@@ -18,8 +18,8 @@ opnsense:
 
 network:
   default_deny: true
-  lan_subnet: 10.20.1.0/24
-  wireguard_subnet: 10.20.100.0/24
+  lan_subnet: 10.20.99.0/24
+  wireguard_subnet: 10.20.50.0/24
 
   vlans:
     - id: 10
@@ -44,7 +44,7 @@ network:
 
     - id: 50
       name: DMZ
-      subnet: 10.20.50.0/24
+      subnet: 10.20.51.0/24
       purpose: Exposed services
 
     - id: 60
@@ -61,8 +61,3 @@ network:
       name: GUEST
       subnet: 10.20.80.0/24
       purpose: Guest network
-
-    - id: 99
-      name: VPN
-      subnet: 10.20.99.0/24
-      purpose: WireGuard remote access

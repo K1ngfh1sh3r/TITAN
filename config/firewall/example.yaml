@@ -1,0 +1,13 @@
+description: "Example disabled firewall rule"
+interface: "opt1"
+action: "block"
+direction: "in"
+ipprotocol: "inet"
+protocol: "any"
+source_net: "any"
+destination_net: "any"
+source_port: ""
+destination_port: ""
+enabled: false
+quick: true
+sequence: 900

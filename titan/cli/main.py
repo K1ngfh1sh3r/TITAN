@@ -12,6 +12,7 @@ from rich.console import Console
 from rich.table import Table
 
 from titan.core.config import load_config
+from titan.modules.network.firewall import OPNsenseFirewallRuleSpec
 from titan.modules.network.planner import build_vlan_creation_plan
 from titan.modules.network.provisioner import (
     VLANProvisioner,
@@ -1266,3 +1267,245 @@ def opnsense_firewall_discover(
             markup=False,
             soft_wrap=True,
         )
+
+
+def _load_firewall_runtime(config_path: Path) -> tuple[Any, str, str]:
+    """Load and validate OPNsense configuration and API credentials."""
+    try:
+        config = load_config(config_path)
+    except FileNotFoundError:
+        console.print(f"[red]Configuration file not found: {config_path}[/red]")
+        raise typer.Exit(code=1) from None
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        console.print("[red]Configuration validation failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        console.print(f"[red]Unable to read configuration: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if config.opnsense is None:
+        console.print("[red]OPNsense configuration is missing.[/red]")
+        raise typer.Exit(code=1)
+
+    api_key = os.getenv("TITAN_OPNSENSE_API_KEY")
+    api_secret = os.getenv("TITAN_OPNSENSE_API_SECRET")
+
+    if not api_key or not api_secret:
+        console.print("[red]OPNsense API credentials are missing.[/red]")
+        console.print(
+            "Set TITAN_OPNSENSE_API_KEY and TITAN_OPNSENSE_API_SECRET."
+        )
+        raise typer.Exit(code=1)
+
+    return config, api_key, api_secret
+
+
+def _load_firewall_spec(spec_path: Path) -> OPNsenseFirewallRuleSpec:
+    """Load and validate a firewall rule specification from YAML."""
+    try:
+        raw_spec = yaml.safe_load(spec_path.read_text(encoding="utf-8"))
+        if not isinstance(raw_spec, dict):
+            raise ValueError("Firewall rule specification must be a YAML mapping.")
+
+        return OPNsenseFirewallRuleSpec.model_validate(raw_spec)
+    except FileNotFoundError:
+        console.print(f"[red]Specification file not found: {spec_path}[/red]")
+        raise typer.Exit(code=1) from None
+    except (OSError, yaml.YAMLError, ValidationError, ValueError) as exc:
+        console.print("[red]Firewall rule specification is invalid.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+
+
+@opnsense_firewall_app.command("create")
+def opnsense_firewall_create(
+    spec_path: Annotated[
+        Path,
+        typer.Option("--spec", "-s", help="Firewall rule YAML specification."),
+    ],
+    config_path: Annotated[
+        Path,
+        typer.Option("--config", "-c", help="TITAN configuration file."),
+    ] = Path("config/titan.yaml"),
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Create the rule after confirmation."),
+    ] = False,
+) -> None:
+    """Plan or create a TITAN-managed firewall rule."""
+    spec = _load_firewall_spec(spec_path)
+
+    console.print("[bold cyan]TITAN — Firewall Rule Creation[/bold cyan]")
+    console.print(f"Description: {spec.description}")
+    console.print(f"Interface: {spec.interface}")
+    console.print(f"Action: {spec.action}")
+    console.print(f"Protocol: {spec.ipprotocol}/{spec.protocol}")
+    console.print(f"Source: {spec.source_net}:{spec.source_port or 'any'}")
+    console.print(
+        f"Destination: {spec.destination_net}:{spec.destination_port or 'any'}"
+    )
+
+    if not apply:
+        console.print("[yellow]Dry-run mode: no changes were made.[/yellow]")
+        console.print("Use --apply to request rule creation.")
+        return
+
+    if not typer.confirm("Create this firewall rule?", default=False):
+        console.print("[yellow]Operation cancelled. No changes were made.[/yellow]")
+        return
+
+    config, api_key, api_secret = _load_firewall_runtime(config_path)
+
+    try:
+        with OPNsenseClient(
+            config=config.opnsense,
+            api_key=api_key,
+            api_secret=api_secret,
+        ) as client:
+            uuid = OPNsenseFirewallProvider(client).create_rule(spec)
+
+        console.print("[bold green]Firewall rule created and verified.[/bold green]")
+        console.print(f"UUID: {uuid}")
+    except (OPNsenseError, ValueError) as exc:
+        console.print("[red]Firewall rule creation failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+
+
+@opnsense_firewall_app.command("update")
+def opnsense_firewall_update(
+    uuid: str,
+    spec_path: Annotated[
+        Path,
+        typer.Option("--spec", "-s", help="Updated firewall rule YAML specification."),
+    ],
+    config_path: Annotated[
+        Path,
+        typer.Option("--config", "-c", help="TITAN configuration file."),
+    ] = Path("config/titan.yaml"),
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Update the rule after confirmation."),
+    ] = False,
+) -> None:
+    """Plan or update a TITAN-managed firewall rule."""
+    spec = _load_firewall_spec(spec_path)
+
+    console.print("[bold cyan]TITAN — Firewall Rule Update[/bold cyan]")
+    console.print(f"UUID: {uuid}")
+    console.print(f"New description: {spec.description}")
+
+    if not apply:
+        console.print("[yellow]Dry-run mode: no changes were made.[/yellow]")
+        console.print("Use --apply to request rule update.")
+        return
+
+    if not typer.confirm(f"Update firewall rule {uuid}?", default=False):
+        console.print("[yellow]Operation cancelled. No changes were made.[/yellow]")
+        return
+
+    config, api_key, api_secret = _load_firewall_runtime(config_path)
+
+    try:
+        with OPNsenseClient(
+            config=config.opnsense,
+            api_key=api_key,
+            api_secret=api_secret,
+        ) as client:
+            OPNsenseFirewallProvider(client).update_rule(uuid, spec)
+
+        console.print("[bold green]Firewall rule updated and verified.[/bold green]")
+    except (OPNsenseError, ValueError) as exc:
+        console.print("[red]Firewall rule update failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+
+
+@opnsense_firewall_app.command("delete")
+def opnsense_firewall_delete(
+    uuid: str,
+    config_path: Annotated[
+        Path,
+        typer.Option("--config", "-c", help="TITAN configuration file."),
+    ] = Path("config/titan.yaml"),
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Delete the rule after confirmation."),
+    ] = False,
+) -> None:
+    """Plan or delete a TITAN-managed firewall rule."""
+    console.print("[bold cyan]TITAN — Firewall Rule Deletion[/bold cyan]")
+    console.print(f"Target UUID: {uuid}")
+
+    if not apply:
+        console.print("[yellow]Dry-run mode: no changes were made.[/yellow]")
+        console.print("Use --apply to request rule deletion.")
+        return
+
+    if not typer.confirm(
+        f"Delete firewall rule {uuid}? This cannot be undone.",
+        default=False,
+    ):
+        console.print("[yellow]Operation cancelled. No changes were made.[/yellow]")
+        return
+
+    config, api_key, api_secret = _load_firewall_runtime(config_path)
+
+    try:
+        with OPNsenseClient(
+            config=config.opnsense,
+            api_key=api_key,
+            api_secret=api_secret,
+        ) as client:
+            OPNsenseFirewallProvider(client).delete_rule(uuid)
+
+        console.print("[bold green]Firewall rule deleted.[/bold green]")
+    except (OPNsenseError, ValueError) as exc:
+        console.print("[red]Firewall rule deletion failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+
+
+@opnsense_firewall_app.command("apply")
+def opnsense_firewall_apply(
+    config_path: Annotated[
+        Path,
+        typer.Option("--config", "-c", help="TITAN configuration file."),
+    ] = Path("config/titan.yaml"),
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Apply pending firewall changes after confirmation."),
+    ] = False,
+) -> None:
+    """Apply pending firewall changes on OPNsense."""
+    console.print("[bold cyan]TITAN — Apply Firewall Configuration[/bold cyan]")
+
+    if not apply:
+        console.print("[yellow]Dry-run mode: no changes were made.[/yellow]")
+        console.print("Use --apply to request firewall configuration reload.")
+        return
+
+    console.print(
+        "[bold yellow]WARNING: Applying changes reloads the OPNsense firewall.[/bold yellow]"
+    )
+
+    if not typer.confirm("Apply pending firewall changes?", default=False):
+        console.print("[yellow]Operation cancelled. No changes were made.[/yellow]")
+        return
+
+    config, api_key, api_secret = _load_firewall_runtime(config_path)
+
+    try:
+        with OPNsenseClient(
+            config=config.opnsense,
+            api_key=api_key,
+            api_secret=api_secret,
+        ) as client:
+            OPNsenseFirewallProvider(client).apply()
+
+        console.print("[bold green]Firewall changes applied successfully.[/bold green]")
+    except (OPNsenseError, ValueError) as exc:
+        console.print("[red]Firewall apply failed.[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc

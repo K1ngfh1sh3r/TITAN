@@ -2,12 +2,9 @@
 
 ## 1. Purpose
 
-This document describes the deployment lifecycle managed by TITAN.
-It defines the expected execution order, component responsibilities,
-validation checkpoints, security requirements and failure handling.
+This document describes the deployment lifecycle managed by TITAN. It defines the expected execution order, component responsibilities, validation checkpoints, security requirements and failure handling.
 
-The workflow distinguishes currently implemented capabilities from
-planned deployment features.
+The workflow distinguishes currently implemented capabilities from planned deployment features.
 
 ## 2. Deployment Principles
 
@@ -42,8 +39,7 @@ The target deployment lifecycle consists of the following phases:
 
 ### 4.1 Objectives
 
-Prepare the TITAN execution environment and initialize the project
-configuration.
+Prepare the TITAN execution environment and initialize the project configuration.
 
 ### 4.2 Operations
 
@@ -65,8 +61,7 @@ The following commands are implemented:
 
 ### 5.1 Objectives
 
-Validate all configuration parameters before connecting to or modifying
-the infrastructure.
+Validate all configuration parameters before connecting to or modifying the infrastructure.
 
 ### 5.2 Validation Checks
 
@@ -85,15 +80,13 @@ Deployment must not proceed if configuration validation fails.
 
 ### 5.4 Current Implementation
 
-Pydantic models and YAML configuration loading are implemented.
-The `titan validate` command performs configuration validation.
+Pydantic models and YAML configuration loading are implemented. The `titan validate` command performs configuration validation.
 
 ## 6. Phase 3 - Proxmox Connectivity
 
 ### 6.1 Objectives
 
-Establish a secure connection to the Proxmox VE API and verify that
-the target hypervisor is reachable.
+Establish a secure connection to the Proxmox VE API and verify that the target hypervisor is reachable.
 
 ### 6.2 Operations
 
@@ -170,7 +163,6 @@ Create the network architecture and enforce segmentation policies.
 | 70 | BACKUP | 10.20.70.0/24 |
 | 80 | GUEST | 10.20.80.0/24 |
 
-
 ### 8.3 Operations
 
 **Implemented:**
@@ -180,14 +172,17 @@ Create the network architecture and enforce segmentation policies.
 - Compare the live network inventory with the desired TITAN configuration.
 - Plan missing VLANs before applying changes.
 - Create missing VLANs through the OPNsense API.
-- Discover firewall rules in read-only mode.
+- Discover existing firewall rules.
+- Create TITAN-managed firewall rules.
+- Update TITAN-managed firewall rules.
+- Delete TITAN-managed firewall rules.
+- Apply pending firewall changes through an explicit CLI operation.
 
 **Still planned:**
 
 - Configure Proxmox network bridges and VLAN connectivity automatically.
 - Automate interface assignment changes.
-- Create, modify and delete firewall rules.
-- Apply and reconcile default-deny policies.
+- Enforce and reconcile complete default-deny firewall policies.
 - Validate segmentation through end-to-end network tests.
 
 ### 8.4 Safety Requirements
@@ -196,13 +191,22 @@ Create the network architecture and enforce segmentation policies.
 - Validate firewall rules before applying them.
 - Avoid exposing management interfaces to untrusted networks.
 - Stop if network configuration cannot be validated.
+- Require explicit authorization before firewall write operations.
+- Protect firewall rules not managed by TITAN.
+- Refuse ownership-sensitive operations when the firewall inventory is incomplete.
+- Keep firewall rule modifications separate from applying pending changes.
 
 ### 8.5 Implementation Status
 
-Partially implemented. OPNsense API access, network discovery, VLAN planning,
-VLAN provisioning and read-only firewall rule discovery are available.
-Automated firewall policy enforcement, full network reconciliation and
-end-to-end segmentation validation remain planned.
+Partially implemented. OPNsense API access, network discovery, VLAN planning, VLAN provisioning and firewall rule CRUD for TITAN-managed rules are available.
+
+Firewall write operations use dry-run by default through the CLI and require explicit confirmation through `--apply`.
+
+Rules created by TITAN are marked with the `[TITAN]` description prefix. Provider-side ownership checks protect rules that are not managed by TITAN.
+
+Applying pending firewall changes is a separate operation and is not performed automatically after CRUD operations.
+
+Automated firewall policy enforcement, full network reconciliation and end-to-end segmentation validation remain planned.
 
 ## 9. Phase 6 - Virtual Machine Provisioning
 
@@ -326,8 +330,7 @@ Protect infrastructure configuration and data against failures.
 
 ### 13.3 Safety Requirements
 
-A backup must not be considered valid until its completion has been verified.
-Recovery procedures must be tested independently.
+A backup must not be considered valid until its completion has been verified. Recovery procedures must be tested independently.
 
 ### 13.4 Implementation Status
 
@@ -368,8 +371,7 @@ TITAN must distinguish between recoverable and blocking errors.
 
 ### 15.1 Recoverable Errors
 
-A recoverable error may be retried when the operation is safe to repeat
-and the retry policy explicitly allows it.
+A recoverable error may be retried when the operation is safe to repeat and the retry policy explicitly allows it.
 
 ### 15.2 Blocking Errors
 
@@ -393,8 +395,7 @@ When a failure occurs after resources have been created:
 - Record completed operations.
 - Report resources already created.
 - Preserve diagnostic information.
-- Avoid automatic destructive rollback unless explicitly designed
-  and validated for the affected operation.
+- Avoid automatic destructive rollback unless explicitly designed and validated for the affected operation.
 
 ## 16. Security Requirements
 
@@ -422,7 +423,9 @@ All deployment phases must follow these requirements:
 | Hypervisor preparation | Planned |
 | OPNsense API access and network discovery | Implemented |
 | OPNsense VLAN planning and provisioning | Implemented |
-| OPNsense firewall rule discovery | Partial (read-only) |
+| OPNsense firewall rule discovery | Implemented |
+| TITAN-managed firewall rule CRUD | Implemented |
+| Explicit OPNsense firewall apply operation | Implemented |
 | Firewall policy enforcement and reconciliation | Planned |
 | VM provisioning from templates | Implemented |
 | Full VM lifecycle management | Planned |

@@ -2,16 +2,11 @@
 
 ## 1. Introduction
 
-TITAN (Total Infrastructure Transformation and Automation Network) is an
-Infrastructure Automation & Orchestration Platform designed to deploy,
-configure and manage an enterprise-like infrastructure.
+TITAN (Total Infrastructure Transformation and Automation Network) is an Infrastructure Automation & Orchestration Platform designed to deploy, configure and manage an enterprise-like infrastructure.
 
-The project aims to automate infrastructure operations from a Proxmox VE
-hypervisor, using a centralized configuration and a Python command-line
-interface.
+The project aims to automate infrastructure operations from a Proxmox VE hypervisor, using a centralized configuration and a Python command-line interface.
 
-TITAN is designed with a modular architecture to separate infrastructure
-providers, orchestration logic and functional modules.
+TITAN is designed with a modular architecture to separate infrastructure providers, orchestration logic and functional modules.
 
 ## 2. Architecture principles
 
@@ -21,13 +16,11 @@ The target architecture follows these principles:
 - **Automation:** infrastructure operations are progressively automated.
 - **Idempotency:** operations should be safe to execute repeatedly.
 - **Security:** credentials and sensitive configuration must be handled securely.
-- **Validation:** configuration and infrastructure parameters must be checked
-  before execution.
+- **Validation:** configuration and infrastructure parameters must be checked before execution.
 - **Traceability:** operations should provide clear and structured feedback.
 - **Resilience:** backup and recovery capabilities are part of the target design.
 
-These principles describe the intended architecture. They are not all
-implemented yet.
+These principles describe the intended architecture. They are not all implemented yet.
 
 ## 3. High-level architecture
 
@@ -104,8 +97,15 @@ Current commands include:
 - `titan init`: initialize the local configuration.
 - `titan validate`: validate the configuration file.
 - `titan proxmox status`: check Proxmox API connectivity and cluster information.
+- `titan opnsense firewall discover`: discover OPNsense firewall rules.
+- `titan opnsense firewall create`: plan or create a TITAN-managed firewall rule.
+- `titan opnsense firewall update`: plan or update a TITAN-managed firewall rule.
+- `titan opnsense firewall delete`: plan or delete a TITAN-managed firewall rule.
+- `titan opnsense firewall apply`: apply pending firewall changes on OPNsense.
 
 The CLI is implemented with Typer.
+
+Firewall write operations use dry-run by default. The `--apply` option explicitly authorizes execution and the CLI requests confirmation before performing the operation.
 
 ### 4.2 Core configuration
 
@@ -124,12 +124,9 @@ Current responsibilities:
 
 Location: `titan/orchestrator/`
 
-The orchestrator package is intended to coordinate infrastructure
-deployment and configuration workflows across providers and modules.
+The orchestrator package is intended to coordinate infrastructure deployment and configuration workflows across providers and modules.
 
-**Status:** scaffolded. The VM provisioning workflow is implemented
-within the virtualization module, but the global orchestration engine
-and cross-module workflows remain planned.
+**Status:** scaffolded. The VM provisioning workflow is implemented within the virtualization module, but the global orchestration engine and cross-module workflows remain planned.
 
 ### 4.4 Infrastructure providers
 
@@ -165,11 +162,24 @@ Implemented capabilities include:
 - TLS certificate verification and custom CA support.
 - Interface, assignment and VLAN discovery.
 - Firewall rule discovery through the search endpoint.
+- Firewall rule creation for TITAN-managed rules.
+- Firewall rule modification for TITAN-managed rules.
+- Firewall rule deletion for TITAN-managed rules.
+- Explicit application of pending firewall changes.
 - Read-only network comparison and VLAN planning.
 - Creation of missing VLANs through the API.
 
-Firewall rule discovery is currently read-only. Rule creation, modification,
-deletion and policy reconciliation are not implemented.
+Firewall rules created by TITAN are identified by the `[TITAN]` description prefix.
+
+The provider performs ownership checks before modifying or deleting rules. Operations require a complete firewall inventory and verification that the requested rule exists.
+
+Rules not managed by TITAN are protected from modification and deletion. Unclassified rules are not automatically considered managed.
+
+Firewall write operations use dry-run by default through the CLI. The `--apply` option explicitly authorizes execution and requires CLI confirmation.
+
+Applying pending changes is a separate operation. Firewall CRUD operations do not automatically reload the firewall configuration.
+
+Automated firewall policy enforcement, complete policy reconciliation and end-to-end segmentation validation remain planned.
 
 ### 4.5 Functional modules
 
@@ -179,7 +189,7 @@ Each module represents an infrastructure domain.
 
 | Module | Intended responsibility | Status |
 |---|---|---|
-| `network/` | Network discovery, VLAN planning and provisioning | Partial |
+| `network/` | Network discovery, VLAN planning and provisioning; complete firewall policy automation remains planned | Partial |
 | `virtualization/` | Template-based VM provisioning; full lifecycle planned | Partial |
 | `identity/` | Directory services and identity management | Planned |
 | `vpn/` | Remote access and WireGuard | Planned |
@@ -190,8 +200,7 @@ The network module includes discovery, planning and provisioning capabilities. T
 
 ## 5. Configuration-driven architecture
 
-TITAN uses a YAML configuration file as the intended central source
-of infrastructure parameters.
+TITAN uses a YAML configuration file as the intended central source of infrastructure parameters.
 
 Example configuration:
 
@@ -221,7 +230,9 @@ proxmox:
 | Infrastructure orchestration | Planned |
 | OPNsense API client and network discovery | Implemented |
 | OPNsense VLAN planning and provisioning | Implemented |
-| OPNsense firewall rule discovery | Partial (read-only) |
+| OPNsense firewall rule discovery | Implemented |
+| TITAN-managed firewall rule CRUD | Implemented |
+| Explicit OPNsense firewall apply operation | Implemented |
 | Firewall policy enforcement and reconciliation | Planned |
 | VM provisioning from templates | Implemented |
 | Identity services deployment | Planned |
@@ -246,9 +257,7 @@ The planned network segmentation includes:
 | 70 | BACKUP | 10.20.70.0/24 |
 | 80 | GUEST | 10.20.80.0/24 |
 
-
-This network design is defined in the example configuration.
-Its automated deployment is part of the project roadmap.
+This network design is defined in the example configuration. Its automated deployment is part of the project roadmap.
 
 ## 8. Related documentation
 

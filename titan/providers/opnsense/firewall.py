@@ -1,10 +1,11 @@
-"""Read-only firewall discovery for OPNsense."""
+"""OPNsense firewall discovery and rule management."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
 
+from titan.modules.network.firewall import OPNsenseFirewallRuleSpec
 from titan.providers.opnsense.client import OPNsenseClient
 
 
@@ -138,12 +139,29 @@ class OPNsenseFirewallInventory:
 
 
 class OPNsenseFirewallProvider:
-    """Read-only provider for OPNsense firewall discovery."""
+    """Provider for OPNsense firewall discovery and rule management."""
 
     SEARCH_RULE_PATH = "firewall/filter/search_rule"
+    GET_RULE_PATH = "firewall/filter/get_rule"
+    ADD_RULE_PATH = "firewall/filter/add_rule"
+    SET_RULE_PATH = "firewall/filter/set_rule"
+    DELETE_RULE_PATH = "firewall/filter/del_rule"
+    APPLY_PATH = "firewall/filter/apply"
 
     def __init__(self, client: OPNsenseClient) -> None:
         self._client = client
+
+    @staticmethod
+    def _validate_uuid(uuid: str) -> str:
+        """Validate a rule identifier before using it in an API path."""
+        if (
+            not isinstance(uuid, str)
+            or not uuid
+            or any(not (char.isalnum() or char == "-") for char in uuid)
+        ):
+            raise ValueError("Invalid firewall rule UUID")
+
+        return uuid
 
     def discover(self) -> OPNsenseFirewallInventory:
         """Retrieve the firewall rules returned by the OPNsense search endpoint."""
@@ -169,11 +187,7 @@ class OPNsenseFirewallProvider:
         if isinstance(total, bool) or not isinstance(total, int) or total < 0:
             raise ValueError("Invalid total in firewall response")
 
-        if (
-            isinstance(row_count, bool)
-            or not isinstance(row_count, int)
-            or row_count < 0
-        ):
+        if isinstance(row_count, bool) or not isinstance(row_count, int) or row_count < 0:
             raise ValueError("Invalid rowCount in firewall response")
 
         if isinstance(current, bool) or not isinstance(current, int) or current < 1:
@@ -194,22 +208,147 @@ class OPNsenseFirewallProvider:
             rules=tuple(rules),
         )
 
-    GET_RULE_PATH = "firewall/filter/get_rule"
-
     def get_rule(self, uuid: str) -> OPNsenseFirewallRuleForm:
         """Retrieve and validate one complete firewall rule form."""
-        if not isinstance(uuid, str) or not uuid.strip():
-            raise ValueError("Firewall rule UUID cannot be empty")
-
-        if "/" in uuid or "\\" in uuid or ".." in uuid:
-            raise ValueError("Invalid firewall rule UUID")
-
+        uuid = self._validate_uuid(uuid)
         response = self._client.get(f"{self.GET_RULE_PATH}/{uuid}")
         return OPNsenseFirewallRuleForm.from_api(response)
 
 
-__all__ = [
-    "OPNsenseFirewallInventory",
-    "OPNsenseFirewallProvider",
-    "OPNsenseFirewallRule",
-]
+    def create_rule(self, spec: OPNsenseFirewallRuleSpec) -> str:
+        """Create a TITAN-managed firewall rule and verify that OPNsense stored it."""
+        description = (
+            spec.description
+            if spec.description.startswith("[TITAN] ")
+            else f"[TITAN] {spec.description}"
+        )
+
+        payload = {
+            "rule": {
+                "enabled": "1" if spec.enabled else "0",
+                "action": spec.action,
+                "quick": "1" if spec.quick else "0",
+                "interface": [spec.interface],
+                "direction": spec.direction,
+                "ipprotocol": spec.ipprotocol,
+                "protocol": spec.protocol,
+                "source_net": spec.source_net,
+                "source_port": spec.source_port,
+                "destination_net": spec.destination_net,
+                "destination_port": spec.destination_port,
+                "sequence": str(spec.sequence),
+                "description": description,
+            }
+        }
+
+        response = self._client.post(self.ADD_RULE_PATH, json_data=payload)
+
+        if not isinstance(response, dict) or response.get("result") != "saved":
+            raise ValueError("OPNsense did not confirm the firewall rule creation")
+
+        uuid = response.get("uuid")
+        if not isinstance(uuid, str) or not uuid.strip():
+            raise ValueError("OPNsense did not return a valid firewall rule UUID")
+
+        uuid = self._validate_uuid(uuid)
+
+        created_rule = self.get_rule(uuid)
+        if created_rule.raw.get("description") != description:
+            raise ValueError("Firewall rule creation could not be verified")
+
+        return uuid
+
+
+
+    @staticmethod
+    def _rule_payload(spec: OPNsenseFirewallRuleSpec) -> dict[str, Any]:
+        """Build the supported OPNsense API payload from a validated spec."""
+        description = (
+            spec.description
+            if spec.description.startswith("[TITAN] ")
+            else f"[TITAN] {spec.description}"
+        )
+
+        return {
+            "rule": {
+                "enabled": "1" if spec.enabled else "0",
+                "action": spec.action,
+                "quick": "1" if spec.quick else "0",
+                "interface": [spec.interface],
+                "direction": spec.direction,
+                "ipprotocol": spec.ipprotocol,
+                "protocol": spec.protocol,
+                "source_net": spec.source_net,
+                "source_port": spec.source_port,
+                "destination_net": spec.destination_net,
+                "destination_port": spec.destination_port,
+                "sequence": str(spec.sequence),
+                "description": description,
+            }
+        }
+
+    def _get_managed_rule(self, uuid: str) -> OPNsenseFirewallRule:
+        """Find a complete, explicitly TITAN-managed, non-automatic rule."""
+        uuid = self._validate_uuid(uuid)
+        inventory = self.discover()
+
+        if not inventory.is_complete:
+            raise ValueError("Cannot modify firewall rules with an incomplete inventory")
+
+        rule = next((item for item in inventory.rules if item.uuid == uuid), None)
+
+        if rule is None:
+            raise ValueError("Firewall rule not found in inventory")
+
+        if rule.is_automatic is True or rule.legacy is True:
+            raise ValueError("Automatic or legacy firewall rules are read-only")
+
+        if not isinstance(rule.description, str) or not rule.description.startswith(
+            "[TITAN] "
+        ):
+            raise ValueError("Firewall rule is not managed by TITAN")
+
+        return rule
+
+    def update_rule(self, uuid: str, spec: OPNsenseFirewallRuleSpec) -> None:
+        """Update an existing TITAN-managed rule and verify the stored description."""
+        uuid = self._validate_uuid(uuid)
+        self._get_managed_rule(uuid)
+
+        payload = self._rule_payload(spec)
+        response = self._client.post(
+            f"{self.SET_RULE_PATH}/{uuid}",
+            json_data=payload,
+        )
+
+        if not isinstance(response, dict) or response.get("result") != "saved":
+            raise ValueError("OPNsense did not confirm the firewall rule update")
+
+        updated_rule = self.get_rule(uuid)
+        expected_description = payload["rule"]["description"]
+
+        if updated_rule.raw.get("description") != expected_description:
+            raise ValueError("Firewall rule update could not be verified")
+
+    def delete_rule(self, uuid: str) -> None:
+        """Delete an existing TITAN-managed firewall rule."""
+        uuid = self._validate_uuid(uuid)
+        self._get_managed_rule(uuid)
+
+        response = self._client.post(
+            f"{self.DELETE_RULE_PATH}/{uuid}",
+            json_data={},
+        )
+
+        if not isinstance(response, dict) or response.get("result") != "deleted":
+            raise ValueError("OPNsense did not confirm the firewall rule deletion")
+
+    def apply(self) -> None:
+        """Apply pending firewall changes on OPNsense."""
+        response = self._client.post(
+            self.APPLY_PATH,
+            json_data={},
+        )
+
+        if not isinstance(response, dict) or response.get("status") != "ok":
+            raise ValueError("OPNsense did not confirm firewall changes application")

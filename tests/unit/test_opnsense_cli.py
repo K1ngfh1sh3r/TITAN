@@ -23,6 +23,7 @@ from titan.providers.opnsense.firewall import OPNsenseFirewallProvider
 runner = CliRunner()
 CONFIG = Path("config/titan.example.yaml")
 
+
 class FakeOPNsenseClient:
     """Mock OPNsense client for CLI tests."""
 
@@ -30,6 +31,9 @@ class FakeOPNsenseClient:
     error: OPNsenseError | None = None
     requested_path: str | None = None
     requested_paths: list[str] = []
+    requested_posts: list[tuple[str, dict[str, Any] | None]] = []
+    get_responses: dict[str, Any] = {}
+    post_responses: dict[str, Any] = {}
 
     def __init__(self, **kwargs: Any) -> None:
         _ = kwargs
@@ -47,11 +51,78 @@ class FakeOPNsenseClient:
         if self.error is not None:
             raise self.error
 
-        return self.response
+        return self.get_responses.get(path, self.response)
+
+    def post(
+        self,
+        path: str,
+        json_data: dict[str, Any] | None = None,
+    ) -> Any:
+        type(self).requested_posts.append((path, json_data))
+
+        if self.error is not None:
+            raise self.error
+
+        return self.post_responses.get(path, self.response)
+
 
 def set_credentials(monkeypatch) -> None:
     monkeypatch.setenv("TITAN_OPNSENSE_API_KEY", "test-api-key")
     monkeypatch.setenv("TITAN_OPNSENSE_API_SECRET", "test-api-secret")
+
+
+FIREWALL_UUID = "466771ee-44d3-43b6-98f3-595455689285"
+
+
+def reset_firewall_fake() -> None:
+    FakeOPNsenseClient.response = {"status": "ok"}
+    FakeOPNsenseClient.error = None
+    FakeOPNsenseClient.requested_path = None
+    FakeOPNsenseClient.requested_paths = []
+    FakeOPNsenseClient.requested_posts = []
+    FakeOPNsenseClient.get_responses = {}
+    FakeOPNsenseClient.post_responses = {}
+
+
+def write_firewall_spec(tmp_path: Path) -> Path:
+    spec_path = tmp_path / "firewall-rule.yaml"
+    spec_path.write_text(
+        yaml.safe_dump(
+            {
+                "description": "Allow administration HTTPS",
+                "interface": "opt1",
+                "action": "pass",
+                "direction": "in",
+                "ipprotocol": "inet",
+                "protocol": "TCP",
+                "source_net": "10.20.10.0/24",
+                "destination_net": "10.20.40.10",
+                "destination_port": "443",
+                "sequence": 211,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return spec_path
+
+
+def managed_firewall_inventory() -> dict[str, Any]:
+    return {
+        "total": 1,
+        "rowCount": 1,
+        "current": 1,
+        "rows": [
+            {
+                "uuid": FIREWALL_UUID,
+                "enabled": "1",
+                "action": "pass",
+                "interface": "opt1",
+                "description": "[TITAN] Old administration rule",
+                "is_automatic": False,
+                "legacy": False,
+            },
+        ],
+    }
 
 
 def test_config_reports_ready_when_configuration_and_credentials_exist(
@@ -788,3 +859,182 @@ def test_firewall_discover_warns_on_incomplete_inventory(monkeypatch) -> None:
     assert FakeOPNsenseClient.requested_paths == [
         OPNsenseFirewallProvider.SEARCH_RULE_PATH,
     ]
+
+
+def test_firewall_create_dry_run_does_not_connect(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    spec_path = write_firewall_spec(tmp_path)
+    reset_firewall_fake()
+
+    monkeypatch.setattr(main, "OPNsenseClient", FakeOPNsenseClient)
+
+    result = runner.invoke(
+        main.app,
+        [
+            "opnsense", "firewall", "create",
+            "--spec", str(spec_path),
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert "Dry-run mode" in result.output
+    assert FakeOPNsenseClient.requested_paths == []
+    assert FakeOPNsenseClient.requested_posts == []
+
+
+def test_firewall_create_applies_and_verifies_rule(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    set_credentials(monkeypatch)
+    spec_path = write_firewall_spec(tmp_path)
+    reset_firewall_fake()
+
+    FakeOPNsenseClient.post_responses = {
+        OPNsenseFirewallProvider.ADD_RULE_PATH: {
+            "result": "saved",
+            "uuid": FIREWALL_UUID,
+        },
+    }
+    FakeOPNsenseClient.get_responses = {
+        f"{OPNsenseFirewallProvider.GET_RULE_PATH}/{FIREWALL_UUID}": {
+            "rule": {
+                "description": "[TITAN] Allow administration HTTPS",
+            },
+        },
+    }
+
+    monkeypatch.setattr(main, "OPNsenseClient", FakeOPNsenseClient)
+
+    result = runner.invoke(
+        main.app,
+        [
+            "opnsense", "firewall", "create",
+            "--spec", str(spec_path),
+            "--config", str(CONFIG),
+            "--apply",
+        ],
+        input="y\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "created and verified" in result.output
+    assert FIREWALL_UUID in result.output
+    assert len(FakeOPNsenseClient.requested_posts) == 1
+    assert FakeOPNsenseClient.requested_posts[0][0] == (
+        OPNsenseFirewallProvider.ADD_RULE_PATH
+    )
+    assert FakeOPNsenseClient.requested_paths == [
+        f"{OPNsenseFirewallProvider.GET_RULE_PATH}/{FIREWALL_UUID}",
+    ]
+
+
+def test_firewall_update_applies_only_managed_rule(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    set_credentials(monkeypatch)
+    spec_path = write_firewall_spec(tmp_path)
+    reset_firewall_fake()
+
+    FakeOPNsenseClient.get_responses = {
+        OPNsenseFirewallProvider.SEARCH_RULE_PATH: managed_firewall_inventory(),
+        f"{OPNsenseFirewallProvider.GET_RULE_PATH}/{FIREWALL_UUID}": {
+            "rule": {
+                "description": "[TITAN] Allow administration HTTPS",
+            },
+        },
+    }
+    FakeOPNsenseClient.post_responses = {
+        f"{OPNsenseFirewallProvider.SET_RULE_PATH}/{FIREWALL_UUID}": {
+            "result": "saved",
+        },
+    }
+
+    monkeypatch.setattr(main, "OPNsenseClient", FakeOPNsenseClient)
+
+    result = runner.invoke(
+        main.app,
+        [
+            "opnsense", "firewall", "update", FIREWALL_UUID,
+            "--spec", str(spec_path),
+            "--config", str(CONFIG),
+            "--apply",
+        ],
+        input="y\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "updated and verified" in result.output
+    assert FakeOPNsenseClient.requested_paths == [
+        OPNsenseFirewallProvider.SEARCH_RULE_PATH,
+        f"{OPNsenseFirewallProvider.GET_RULE_PATH}/{FIREWALL_UUID}",
+    ]
+    assert len(FakeOPNsenseClient.requested_posts) == 1
+    assert FakeOPNsenseClient.requested_posts[0][0] == (
+        f"{OPNsenseFirewallProvider.SET_RULE_PATH}/{FIREWALL_UUID}"
+    )
+
+
+def test_firewall_delete_applies_only_managed_rule(
+    monkeypatch,
+) -> None:
+    set_credentials(monkeypatch)
+    reset_firewall_fake()
+
+    FakeOPNsenseClient.response = managed_firewall_inventory()
+    FakeOPNsenseClient.post_responses = {
+        f"{OPNsenseFirewallProvider.DELETE_RULE_PATH}/{FIREWALL_UUID}": {
+            "result": "deleted",
+        },
+    }
+
+    monkeypatch.setattr(main, "OPNsenseClient", FakeOPNsenseClient)
+
+    result = runner.invoke(
+        main.app,
+        [
+            "opnsense", "firewall", "delete", FIREWALL_UUID,
+            "--config", str(CONFIG),
+            "--apply",
+        ],
+        input="y\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Firewall rule deleted" in result.output
+    assert FakeOPNsenseClient.requested_paths == [
+        OPNsenseFirewallProvider.SEARCH_RULE_PATH,
+    ]
+    assert FakeOPNsenseClient.requested_posts == [
+        (
+            f"{OPNsenseFirewallProvider.DELETE_RULE_PATH}/{FIREWALL_UUID}",
+            {},
+        ),
+    ]
+
+
+def test_firewall_apply_requires_confirmation(
+    monkeypatch,
+) -> None:
+    set_credentials(monkeypatch)
+    reset_firewall_fake()
+
+    monkeypatch.setattr(main, "OPNsenseClient", FakeOPNsenseClient)
+
+    result = runner.invoke(
+        main.app,
+        [
+            "opnsense", "firewall", "apply",
+            "--config", str(CONFIG),
+            "--apply",
+        ],
+        input="n\n",
+    )
+
+    assert result.exit_code == 0
+    assert "Operation cancelled" in result.output
+    assert FakeOPNsenseClient.requested_posts == []
+    assert FakeOPNsenseClient.requested_paths == []

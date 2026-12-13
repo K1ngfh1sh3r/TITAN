@@ -1,11 +1,13 @@
 """Tests for the OPNsense firewall provider."""
 
+import json
 from typing import Any
 
 import httpx
 import pytest
 
 from titan.core.config import OPNsenseConfig
+from titan.modules.network.firewall import OPNsenseFirewallRuleSpec
 from titan.providers.opnsense.client import OPNsenseClient
 from titan.providers.opnsense.firewall import (
     OPNsenseFirewallInventory,
@@ -20,8 +22,8 @@ def api_responses() -> dict[str, dict[str, Any]]:
     """Return representative OPNsense firewall API responses."""
     return {
         "/api/firewall/filter/search_rule": {
-            "total": 2,
-            "rowCount": 2,
+            "total": 3,
+            "rowCount": 3,
             "current": 1,
             "rows": [
                 {
@@ -50,6 +52,15 @@ def api_responses() -> dict[str, dict[str, Any]]:
                     "legacy": True,
                     "is_automatic": True,
                 },
+                {
+                    "uuid": "rule-3",
+                    "enabled": "1",
+                    "action": "pass",
+                    "interface": "opt1",
+                    "description": "[TITAN] Managed test rule",
+                    "legacy": False,
+                    "is_automatic": False,
+                },
             ],
         },
         "/api/firewall/filter/get_rule/rule-1": {
@@ -66,6 +77,31 @@ def api_responses() -> dict[str, dict[str, Any]]:
                 "description": "Allow IT admin to Proxmox GUI",
             }
         },
+        "/api/firewall/filter/add_rule": {
+            "result": "saved",
+            "uuid": "new-rule-uuid",
+        },
+        "/api/firewall/filter/del_rule/rule-3": {
+            "result": "deleted",
+        },
+        "/api/firewall/filter/get_rule/new-rule-uuid": {
+            "rule": {
+                "enabled": "1",
+                "description": "[TITAN] Allow administration",
+            }
+        },
+                "/api/firewall/filter/set_rule/rule-3": {
+            "result": "saved",
+        },
+        "/api/firewall/filter/get_rule/rule-3": {
+            "rule": {
+                "enabled": "1",
+                "description": "[TITAN] Updated administration",
+            }
+        },
+        "/api/firewall/filter/apply": {
+            "status": "ok",
+        },
     }
 
 
@@ -73,16 +109,24 @@ def api_responses() -> dict[str, dict[str, Any]]:
 def requested_paths() -> list[str]:
     return []
 
+@pytest.fixture
+def requested_requests() -> list[tuple[str, str, dict[str, Any] | None]]:
+    return []
 
 @pytest.fixture
 def opnsense_client(
     api_responses: dict[str, dict[str, Any]],
     requested_paths: list[str],
+    requested_requests: list[tuple[str, str, dict[str, Any] | None]],
 ) -> OPNsenseClient:
     """Create an OPNsense client backed by a mock HTTP transport."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         requested_paths.append(request.url.path)
+
+        body = json.loads(request.content) if request.content else None
+        requested_requests.append((request.method, request.url.path, body))
+
         response_data = api_responses.get(request.url.path)
 
         if response_data is None:
@@ -110,10 +154,10 @@ def test_discover_returns_firewall_inventory(
     inventory = provider.discover()
 
     assert isinstance(inventory, OPNsenseFirewallInventory)
-    assert inventory.total == 2
-    assert inventory.row_count == 2
+    assert inventory.total == 3
+    assert inventory.row_count == 3
     assert inventory.current == 1
-    assert len(inventory.rules) == 2
+    assert len(inventory.rules) == 3
 
     first = inventory.rules[0]
     assert isinstance(first, OPNsenseFirewallRule)
@@ -172,12 +216,12 @@ def test_discover_marks_partial_inventory(
     api_responses: dict[str, dict[str, Any]],
     opnsense_client: OPNsenseClient,
 ) -> None:
-    api_responses["/api/firewall/filter/search_rule"]["total"] = 3
+    api_responses["/api/firewall/filter/search_rule"]["total"] = 4
 
     inventory = OPNsenseFirewallProvider(opnsense_client).discover()
 
     assert inventory.is_complete is False
-    assert len(inventory.rules) == 2
+    assert len(inventory.rules) == 3
 
 
 def test_discover_marks_complete_inventory(
@@ -272,3 +316,362 @@ def test_get_rule_rejects_invalid_uuid(
         OPNsenseFirewallProvider(opnsense_client).get_rule(uuid)
 
     assert requested_paths == []
+
+def test_create_rule_sends_payload_and_verifies_creation(
+    opnsense_client: OPNsenseClient,
+    requested_requests: list[tuple[str, str, dict[str, Any] | None]],
+) -> None:
+    provider = OPNsenseFirewallProvider(opnsense_client)
+
+    spec = OPNsenseFirewallRuleSpec(
+        interface="opt1",
+        description="Allow administration",
+        source_net="10.20.10.0/24",
+        protocol="TCP",
+        destination_net="192.168.1.70/32",
+    )
+
+    uuid = provider.create_rule(spec)
+
+    assert uuid == "new-rule-uuid"
+
+    assert requested_requests == [
+        (
+            "POST",
+            "/api/firewall/filter/add_rule",
+            {
+                "rule": {
+                    "enabled": "1",
+                    "action": "pass",
+                    "quick": "1",
+                    "interface": ["opt1"],
+                    "direction": "in",
+                    "ipprotocol": "inet",
+                    "protocol": "TCP",
+                    "source_net": "10.20.10.0/24",
+                    "source_port": "",
+                    "destination_net": "192.168.1.70/32",
+                    "destination_port": "",
+                    "sequence": "1",
+                    "description": "[TITAN] Allow administration",
+                }
+            },
+        ),
+        (
+            "GET",
+            "/api/firewall/filter/get_rule/new-rule-uuid",
+            None,
+        ),
+    ]
+
+
+def test_create_rule_rejects_missing_uuid(
+    api_responses: dict[str, dict[str, Any]],
+    opnsense_client: OPNsenseClient,
+) -> None:
+    api_responses["/api/firewall/filter/add_rule"] = {"result": "saved"}
+
+    spec = OPNsenseFirewallRuleSpec(
+        interface="opt1",
+        description="Allow administration",
+    )
+
+    with pytest.raises(ValueError, match="UUID"):
+        OPNsenseFirewallProvider(opnsense_client).create_rule(spec)
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"result": "error", "uuid": "new-rule-uuid"},
+        {"result": "not found", "uuid": "new-rule-uuid"},
+        {"uuid": "new-rule-uuid"},
+        {},
+    ],
+)
+def test_create_rule_rejects_unsuccessful_api_response(
+    api_responses: dict[str, dict[str, Any]],
+    opnsense_client: OPNsenseClient,
+    requested_requests: list[tuple[str, str, dict[str, Any] | None]],
+    response: dict[str, Any],
+) -> None:
+    api_responses["/api/firewall/filter/add_rule"] = response
+
+    spec = OPNsenseFirewallRuleSpec(
+        interface="opt1",
+        description="Allow administration",
+    )
+
+    with pytest.raises(ValueError, match="did not confirm"):
+        OPNsenseFirewallProvider(opnsense_client).create_rule(spec)
+
+    assert len(requested_requests) == 1
+    assert requested_requests[0][0:2] == (
+        "POST",
+        "/api/firewall/filter/add_rule",
+    )
+
+def test_create_rule_rejects_invalid_uuid(
+    api_responses: dict[str, dict[str, Any]],
+    opnsense_client: OPNsenseClient,
+) -> None:
+    api_responses["/api/firewall/filter/add_rule"] = {
+        "result": "saved",
+        "uuid": "../invalid",
+    }
+
+    spec = OPNsenseFirewallRuleSpec(
+        interface="opt1",
+        description="Allow administration",
+    )
+
+    with pytest.raises(ValueError, match="UUID"):
+        OPNsenseFirewallProvider(opnsense_client).create_rule(spec)
+
+
+def test_create_rule_rejects_unverifiable_response(
+    api_responses: dict[str, dict[str, Any]],
+    opnsense_client: OPNsenseClient,
+) -> None:
+    api_responses["/api/firewall/filter/get_rule/new-rule-uuid"] = {
+        "rule": {},
+    }
+
+    spec = OPNsenseFirewallRuleSpec(
+        interface="opt1",
+        description="Allow administration",
+    )
+
+    with pytest.raises(ValueError, match="missing or empty"):
+        OPNsenseFirewallProvider(opnsense_client).create_rule(spec)
+
+
+def test_create_rule_rejects_description_mismatch(
+    api_responses: dict[str, dict[str, Any]],
+    opnsense_client: OPNsenseClient,
+) -> None:
+    api_responses["/api/firewall/filter/get_rule/new-rule-uuid"] = {
+        "rule": {
+            "description": "[TITAN] Different description",
+        }
+    }
+
+    spec = OPNsenseFirewallRuleSpec(
+        interface="opt1",
+        description="Allow administration",
+    )
+
+    with pytest.raises(ValueError, match="could not be verified"):
+        OPNsenseFirewallProvider(opnsense_client).create_rule(spec)
+
+
+def test_create_rule_does_not_duplicate_titan_prefix(
+    opnsense_client: OPNsenseClient,
+    requested_requests: list[tuple[str, str, dict[str, Any] | None]],
+) -> None:
+    spec = OPNsenseFirewallRuleSpec(
+        interface="opt1",
+        description="[TITAN] Allow administration",
+    )
+
+    OPNsenseFirewallProvider(opnsense_client).create_rule(spec)
+
+    payload = requested_requests[0][2]
+    assert payload is not None
+    assert payload["rule"]["description"] == "[TITAN] Allow administration"
+
+
+def test_update_rule_sends_payload_and_verifies_update(
+    opnsense_client: OPNsenseClient,
+    requested_requests: list[tuple[str, str, dict[str, Any] | None]],
+) -> None:
+    spec = OPNsenseFirewallRuleSpec(
+        interface="opt1",
+        description="Updated administration",
+        source_net="10.20.10.0/24",
+        protocol="TCP",
+        destination_net="192.168.1.70/32",
+    )
+
+    OPNsenseFirewallProvider(opnsense_client).update_rule("rule-3", spec)
+
+    assert requested_requests[0][0:2] == (
+        "GET",
+        "/api/firewall/filter/search_rule",
+    )
+    assert requested_requests[1] == (
+        "POST",
+        "/api/firewall/filter/set_rule/rule-3",
+        {
+            "rule": {
+                "enabled": "1",
+                "action": "pass",
+                "quick": "1",
+                "interface": ["opt1"],
+                "direction": "in",
+                "ipprotocol": "inet",
+                "protocol": "TCP",
+                "source_net": "10.20.10.0/24",
+                "source_port": "",
+                "destination_net": "192.168.1.70/32",
+                "destination_port": "",
+                "sequence": "1",
+                "description": "[TITAN] Updated administration",
+            }
+        },
+    )
+    assert requested_requests[2] == (
+        "GET",
+        "/api/firewall/filter/get_rule/rule-3",
+        None,
+    )
+
+
+@pytest.mark.parametrize("uuid", ["rule-1", "rule-2", "missing-rule"])
+def test_update_rule_rejects_unmanaged_rules(
+    opnsense_client: OPNsenseClient,
+    requested_requests: list[tuple[str, str, dict[str, Any] | None]],
+    uuid: str,
+) -> None:
+    spec = OPNsenseFirewallRuleSpec(
+        interface="opt1",
+        description="Must not be applied",
+    )
+
+    with pytest.raises(ValueError):
+        OPNsenseFirewallProvider(opnsense_client).update_rule(uuid, spec)
+
+    assert not any(
+        method == "POST" and "/set_rule/" in path
+        for method, path, _ in requested_requests
+    )
+
+
+def test_update_rule_rejects_incomplete_inventory(
+    api_responses: dict[str, dict[str, Any]],
+    opnsense_client: OPNsenseClient,
+    requested_requests: list[tuple[str, str, dict[str, Any] | None]],
+) -> None:
+    api_responses["/api/firewall/filter/search_rule"]["total"] = 4
+
+    spec = OPNsenseFirewallRuleSpec(
+        interface="opt1",
+        description="Must not be applied",
+    )
+
+    with pytest.raises(ValueError, match="incomplete inventory"):
+        OPNsenseFirewallProvider(opnsense_client).update_rule("rule-3", spec)
+
+    assert not any(
+        method == "POST" and "/set_rule/" in path
+        for method, path, _ in requested_requests
+    )
+
+
+def test_update_rule_rejects_unsuccessful_api_response(
+    api_responses: dict[str, dict[str, Any]],
+    opnsense_client: OPNsenseClient,
+) -> None:
+    api_responses["/api/firewall/filter/set_rule/rule-3"] = {
+        "result": "error",
+    }
+
+    spec = OPNsenseFirewallRuleSpec(
+        interface="opt1",
+        description="Updated administration",
+    )
+
+    with pytest.raises(ValueError, match="did not confirm"):
+        OPNsenseFirewallProvider(opnsense_client).update_rule("rule-3", spec)
+
+def test_delete_rule_sends_request(
+    opnsense_client: OPNsenseClient,
+    requested_requests: list[tuple[str, str, dict[str, Any] | None]],
+) -> None:
+    OPNsenseFirewallProvider(opnsense_client).delete_rule("rule-3")
+
+    assert requested_requests[-1] == (
+        "POST",
+        "/api/firewall/filter/del_rule/rule-3",
+        {},
+    )
+
+
+@pytest.mark.parametrize("uuid", ["rule-1", "rule-2", "missing-rule"])
+def test_delete_rule_rejects_unmanaged_rules(
+    opnsense_client: OPNsenseClient,
+    requested_requests: list[tuple[str, str, dict[str, Any] | None]],
+    uuid: str,
+) -> None:
+    with pytest.raises(ValueError):
+        OPNsenseFirewallProvider(opnsense_client).delete_rule(uuid)
+
+    assert not any(
+        method == "POST" and "/del_rule/" in path
+        for method, path, _ in requested_requests
+    )
+
+
+def test_delete_rule_rejects_incomplete_inventory(
+    api_responses: dict[str, dict[str, Any]],
+    opnsense_client: OPNsenseClient,
+    requested_requests: list[tuple[str, str, dict[str, Any] | None]],
+) -> None:
+    api_responses["/api/firewall/filter/search_rule"]["total"] = 4
+
+    with pytest.raises(ValueError, match="incomplete inventory"):
+        OPNsenseFirewallProvider(opnsense_client).delete_rule("rule-3")
+
+    assert not any(
+        method == "POST" and "/del_rule/" in path
+        for method, path, _ in requested_requests
+    )
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"result": "not found"},
+        {"result": "error"},
+        {},
+    ],
+)
+def test_delete_rule_rejects_unsuccessful_api_response(
+    api_responses: dict[str, dict[str, Any]],
+    opnsense_client: OPNsenseClient,
+    response: Any,
+) -> None:
+    api_responses["/api/firewall/filter/del_rule/rule-3"] = response
+
+    with pytest.raises(ValueError, match="did not confirm"):
+        OPNsenseFirewallProvider(opnsense_client).delete_rule("rule-3")
+
+def test_apply_sends_post_request(
+    opnsense_client: OPNsenseClient,
+    requested_requests: list[tuple[str, str, dict[str, Any] | None]],
+) -> None:
+    OPNsenseFirewallProvider(opnsense_client).apply()
+
+    assert requested_requests[-1] == (
+        "POST",
+        "/api/firewall/filter/apply",
+        {},
+    )
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"status": "error"},
+        {"result": "ok"},
+        {},
+    ],
+)
+def test_apply_rejects_unsuccessful_api_response(
+    api_responses: dict[str, dict[str, Any]],
+    opnsense_client: OPNsenseClient,
+    response: Any,
+) -> None:
+    api_responses["/api/firewall/filter/apply"] = response
+
+    with pytest.raises(ValueError, match="did not confirm"):
+        OPNsenseFirewallProvider(opnsense_client).apply()

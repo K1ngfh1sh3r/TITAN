@@ -22,6 +22,7 @@ The long-term objective is to require only an initial Proxmox VE installation an
 - [Network architecture](#network-architecture)
 - [Technology stack](#technology-stack)
 - [Architecture](#architecture)
+- [Design principles](#design-principles)
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Configuration](#configuration)
@@ -47,7 +48,7 @@ TITAN is designed around the following objectives:
 
 ## Current implementation
 
-The initial development phase focuses on the Python foundation and secure Proxmox integration.
+The initial development phase focuses on the Python foundation and secure infrastructure provider integration.
 
 | Component | Status |
 |---|---|
@@ -62,13 +63,19 @@ The initial development phase focuses on the Python foundation and secure Proxmo
 | Proxmox VM provisioning from templates | Implemented |
 | OPNsense API client and network discovery | Implemented |
 | OPNsense VLAN planning and provisioning | Implemented |
-| OPNsense firewall rule discovery | Partial (read-only) |
+| OPNsense firewall rule discovery | Implemented |
+| TITAN-managed firewall rule CRUD | Implemented |
+| Explicit firewall configuration apply | Implemented |
 | Firewall policy enforcement and reconciliation | Planned |
 | Full virtual machine lifecycle orchestration | Planned |
 | Identity and directory services | Planned |
 | WireGuard deployment | Planned |
 | Monitoring and centralized logging | Planned |
 | Automated backup and restoration | Planned |
+
+TITAN supports firewall rule creation, modification and deletion for rules explicitly managed by TITAN. These operations are protected by ownership checks and use a dry-run by default.
+
+Applying pending firewall changes is a separate, explicit operation. Full firewall policy enforcement and automatic reconciliation are not yet implemented.
 
 ## Planned capabilities
 
@@ -100,7 +107,6 @@ TITAN uses a segmented network architecture based on dedicated VLANs.
 | 60 | MONITORING | `10.20.60.0/24` | Monitoring and centralized logs |
 | 70 | BACKUP | `10.20.70.0/24` | Backup infrastructure |
 | 80 | GUEST | `10.20.80.0/24` | Guest network |
-
 
 OPNsense is intended to provide routing, firewall enforcement and inter-VLAN segmentation.
 
@@ -244,6 +250,12 @@ TITAN currently provides the following commands:
 | `titan validate` | Validate the configuration |
 | `titan proxmox --help` | Display Proxmox commands |
 | `titan proxmox status` | Check Proxmox API connectivity and cluster information |
+| `titan opnsense firewall --help` | Display OPNsense firewall commands |
+| `titan opnsense firewall discover` | Discover and inspect firewall rules |
+| `titan opnsense firewall create` | Plan or create a TITAN-managed firewall rule |
+| `titan opnsense firewall update` | Plan or update a TITAN-managed firewall rule |
+| `titan opnsense firewall delete` | Plan or delete a TITAN-managed firewall rule |
+| `titan opnsense firewall apply` | Apply pending firewall changes on OPNsense |
 
 ### Proxmox API diagnostics
 
@@ -280,6 +292,58 @@ unset TITAN_PROXMOX_TOKEN_SECRET
 
 Use a dedicated API token with only the permissions required for the operation.
 
+### OPNsense firewall management
+
+Firewall operations are available through the `titan opnsense firewall` command group.
+
+First, inspect the existing firewall rules:
+
+```bash
+titan opnsense firewall discover
+```
+
+Firewall rule specifications are provided through YAML files.
+
+Create a rule:
+
+```bash
+titan opnsense firewall create --spec config/firewall/example.yaml
+```
+
+Update a rule:
+
+```bash
+titan opnsense firewall update RULE_UUID --spec config/firewall/example.yaml
+```
+
+Delete a rule:
+
+```bash
+titan opnsense firewall delete RULE_UUID
+```
+
+Apply pending firewall changes:
+
+```bash
+titan opnsense firewall apply
+```
+
+Firewall write operations use dry-run by default. The `--apply` option explicitly authorizes execution and the CLI requests confirmation before performing the operation.
+
+For example:
+
+```bash
+titan opnsense firewall create --spec config/firewall/example.yaml --apply
+```
+
+TITAN-managed rules are identified by the `[TITAN]` description prefix.
+
+TITAN protects rules it does not manage. Update and delete operations require a complete firewall inventory, verify that the requested rule exists and refuse to modify or delete rules that are not marked as TITAN-managed.
+
+Firewall CRUD operations and applying pending changes are separate operations. Creating, updating or deleting a rule does not automatically apply the pending firewall configuration.
+
+Automated firewall policy enforcement, complete policy reconciliation and end-to-end network segmentation validation remain planned.
+
 ## Development and testing
 
 Activate the development environment:
@@ -306,6 +370,12 @@ Check code quality with Ruff:
 ruff check .
 ```
 
+Run static type checking:
+
+```bash
+mypy titan
+```
+
 The project uses:
 
 - Pytest for automated testing.
@@ -318,13 +388,15 @@ Security is a core design principle of TITAN.
 
 The project follows these practices:
 
-- HTTPS for Proxmox API communication.
+- HTTPS for infrastructure API communication.
 - TLS certificate verification.
-- Support for a custom Proxmox CA certificate.
+- Support for custom CA certificates.
 - API token authentication.
 - Validation of configuration input.
 - Explicit error handling.
 - Separation of local configuration from tracked example files.
+- Explicit authorization before firewall write operations.
+- Ownership checks before modifying or deleting firewall rules.
 
 Never commit the following to the repository:
 
@@ -387,8 +459,9 @@ The project is being developed incrementally.
 - [x] OPNsense interface, assignment and VLAN discovery.
 - [x] OPNsense network comparison and VLAN planning.
 - [x] OPNsense VLAN provisioning.
-- [x] OPNsense firewall rule discovery (read-only).
-- [ ] Firewall rule creation, modification and deletion.
+- [x] OPNsense firewall rule discovery.
+- [x] TITAN-managed firewall rule creation, modification and deletion.
+- [x] Explicit OPNsense firewall apply operation.
 - [ ] Firewall policy enforcement and reconciliation.
 - [x] Cloud-Init configuration (user, SSH key and networking).
 - [ ] Full virtual machine lifecycle orchestration.

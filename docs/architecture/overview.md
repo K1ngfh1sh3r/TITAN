@@ -97,6 +97,15 @@ Current commands include:
 - `titan init`: initialize the local configuration.
 - `titan validate`: validate the configuration file.
 - `titan proxmox status`: check Proxmox API connectivity and cluster information.
+- `titan proxmox inventory`: retrieve Proxmox infrastructure inventory.
+- `titan vm preflight`: validate VM provisioning prerequisites.
+- `titan vm provision`: provision a VM from a template.
+- `titan opnsense config`: inspect OPNsense configuration.
+- `titan opnsense get`: retrieve OPNsense API resources.
+- `titan opnsense network discover`: discover network interfaces and VLANs.
+- `titan opnsense network plan`: compare configured and discovered network state.
+- `titan opnsense network plan-vlans`: plan VLAN creation.
+- `titan opnsense network create-vlans`: create missing VLANs.
 - `titan opnsense firewall discover`: discover OPNsense firewall rules.
 - `titan opnsense firewall create`: plan or create a TITAN-managed firewall rule.
 - `titan opnsense firewall update`: plan or update a TITAN-managed firewall rule.
@@ -138,17 +147,17 @@ Providers abstract communication with external infrastructure platforms.
 
 Location: `titan/providers/proxmox/`
 
-The Proxmox provider includes an authenticated HTTP API client and VM provisioning capabilities.
+The Proxmox provider exposes an authenticated HTTP API client used by TITAN to communicate with Proxmox VE.
 
-Implemented capabilities include:
+Implemented provider capabilities include:
 
 - API communication and TLS verification.
 - Custom CA certificate support.
 - API version and cluster node retrieval.
 - Error handling and connection timeouts.
-- VM template cloning and configuration.
-- Cloud-Init configuration and disk expansion.
-- Post-provisioning configuration verification.
+- Read-only infrastructure status and inventory operations.
+
+VM template cloning, Cloud-Init configuration, disk expansion and post-provisioning verification are implemented in the virtualization module, which uses the Proxmox provider.
 
 #### OPNsense
 
@@ -171,7 +180,11 @@ Implemented capabilities include:
 
 Firewall rules created by TITAN are identified by the `[TITAN]` description prefix.
 
-The provider performs ownership checks before modifying or deleting rules. Operations require a complete firewall inventory and verification that the requested rule exists.
+The provider performs ownership checks before modifying or deleting rules.
+
+Before modifying or deleting a rule, TITAN requires a complete firewall inventory and verifies that the target rule exists and is managed by TITAN.
+
+Rule creation uses ownership and inventory checks to prevent unintended changes.
 
 Rules not managed by TITAN are protected from modification and deletion. Unclassified rules are not automatically considered managed.
 
@@ -200,7 +213,7 @@ The network module includes discovery, planning and provisioning capabilities. T
 
 ## 5. Configuration-driven architecture
 
-TITAN uses a YAML configuration file as the intended central source of infrastructure parameters.
+TITAN uses a YAML configuration file as the central source of application and infrastructure parameters. The configuration is loaded and validated before supported operations are executed.
 
 Example configuration:
 
@@ -227,6 +240,7 @@ proxmox:
 | Proxmox API client | Implemented |
 | TLS certificate verification | Implemented |
 | Proxmox connectivity diagnostics | Implemented |
+| Proxmox infrastructure inventory | Implemented |
 | Infrastructure orchestration | Planned |
 | OPNsense API client and network discovery | Implemented |
 | OPNsense VLAN planning and provisioning | Implemented |
@@ -263,3 +277,4 @@ This network design is defined in the example configuration. Its automated deplo
 
 - [Component Architecture](components.md)
 - [Deployment Workflow](deployment-workflow.md)
+- [IP Addressing Plan](../network/ip-addressing-plan.md)

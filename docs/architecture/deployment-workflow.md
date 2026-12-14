@@ -1,441 +1,410 @@
-# TITAN Deployment Workflow
+# TITAN — Deployment Workflow
 
-## 1. Purpose
+## 1. Introduction
 
-This document describes the deployment lifecycle managed by TITAN. It defines the expected execution order, component responsibilities, validation checkpoints, security requirements and failure handling.
+TITAN is designed to progressively automate the deployment and management of an enterprise-like infrastructure based on Proxmox VE and OPNsense.
 
-The workflow distinguishes currently implemented capabilities from planned deployment features.
+This document describes the intended deployment workflow and identifies which operations are currently implemented.
 
-## 2. Deployment Principles
+The complete end-to-end deployment process is a target architecture. The current implementation provides selected configuration, discovery, network and virtualization operations through the command-line interface.
 
-TITAN follows these principles:
+## 2. Deployment principles
 
-- Configuration-driven deployment.
-- Secure handling of credentials and secrets.
-- Validation before infrastructure changes.
-- Idempotent operations whenever possible.
-- Explicit dependency management between components.
-- Immediate stop when a blocking error occurs.
-- Logging and reporting of deployment operations.
-- No silent failure or uncontrolled partial deployment.
+The target deployment workflow follows these principles:
 
-## 3. Deployment Lifecycle
+- **Configuration-driven:** infrastructure parameters are defined through YAML configuration and resource specifications.
+- **Validation-first:** configuration and operation prerequisites should be checked before execution.
+- **Incremental execution:** infrastructure operations are performed in identifiable stages.
+- **Safety:** potentially disruptive operations require explicit authorization.
+- **Traceability:** command output and errors should make operation results understandable.
+- **Recovery awareness:** failed operations must be identified before dependent operations continue.
 
-The target deployment lifecycle consists of the following phases:
+These principles describe the intended workflow. They do not imply that a global orchestration engine or automatic rollback mechanism is currently implemented.
 
-1. Initialization.
-2. Configuration loading and validation.
-3. Proxmox connectivity and pre-deployment checks.
-4. Hypervisor preparation.
-5. Network and firewall deployment.
-6. Virtual machine provisioning.
-7. Identity and infrastructure services.
-8. VPN deployment.
-9. Monitoring and logging deployment.
-10. Backup configuration.
-11. Final validation and deployment report.
+## 3. Deployment workflow overview
 
-## 4. Phase 1 - Initialization
+The target deployment process is divided into the following phases:
 
-### 4.1 Objectives
+1. Initialize the local TITAN configuration.
+2. Validate configuration and resource specifications.
+3. Check Proxmox connectivity and inventory.
+4. Prepare the hypervisor environment.
+5. Discover and configure network resources through OPNsense.
+6. Provision virtual machines.
+7. Deploy identity services.
+8. Configure remote access and VPN services.
+9. Deploy monitoring and centralized logging.
+10. Configure backup and recovery.
+11. Perform final infrastructure validation.
 
-Prepare the TITAN execution environment and initialize the project configuration.
+Only selected phases are currently implemented.
 
-### 4.2 Operations
+## 4. Phase 1 — Initialization
 
-- Execute the TITAN CLI.
-- Initialize the configuration file when required.
-- Load the project configuration.
-- Check that the configuration file is accessible.
-- Verify that required environment variables are available.
+**Status: implemented.**
 
-### 4.3 Current Implementation
+Initialize a local configuration file:
 
-The following commands are implemented:
+```bash
+titan init
+```
 
-- `titan version`
-- `titan init`
-- `titan validate`
+The command initializes the local TITAN configuration.
 
-## 5. Phase 2 - Configuration Validation
+The repository provides an example configuration at:
 
-### 5.1 Objectives
+```text
+config/titan.example.yaml
+```
 
-Validate all configuration parameters before connecting to or modifying the infrastructure.
+The example can be used as the basis for an environment-specific configuration.
 
-### 5.2 Validation Checks
+## 5. Phase 2 — Configuration validation
 
-- Project configuration structure.
-- Proxmox endpoint and node configuration.
-- HTTPS-only Proxmox endpoint.
+**Status: implemented.**
+
+Validate the configuration:
+
+```bash
+titan validate --config config/titan.yaml
+```
+
+The configuration layer uses Pydantic models to validate application settings.
+
+Validation includes:
+
+- Required configuration fields.
+- Supported configuration values.
 - VLAN identifiers and names.
-- VLAN subnet uniqueness and overlap.
-- CA certificate path and availability.
-- Unknown configuration fields.
-- Required deployment parameters.
+- Network subnet constraints.
+- Subnet overlap checks.
+- Configured certificate paths.
 
-### 5.3 Failure Conditions
+VM resource specifications are also checked through the VM preflight workflow.
 
-Deployment must not proceed if configuration validation fails.
+## 6. Phase 3 — Proxmox connectivity and inventory
 
-### 5.4 Current Implementation
+**Status: implemented.**
 
-Pydantic models and YAML configuration loading are implemented. The `titan validate` command performs configuration validation.
+Check Proxmox connectivity:
 
-## 6. Phase 3 - Proxmox Connectivity
+```bash
+titan proxmox status --config config/titan.yaml
+```
 
-### 6.1 Objectives
+Retrieve infrastructure inventory:
 
-Establish a secure connection to the Proxmox VE API and verify that the target hypervisor is reachable.
+```bash
+titan proxmox inventory --config config/titan.yaml
+```
 
-### 6.2 Operations
+The Proxmox API client provides authenticated API communication, TLS verification, custom CA support and API error handling.
 
-- Load Proxmox connection settings.
-- Retrieve API credentials from environment variables.
-- Initialize the Proxmox API client.
-- Verify TLS certificate validation.
-- Retrieve the Proxmox version.
-- Retrieve available cluster nodes.
-- Verify that the configured node exists.
+These operations are intended for diagnostics and inventory retrieval. They do not automatically prepare or reconfigure the hypervisor.
 
-### 6.3 Failure Conditions
+## 7. Phase 4 — Hypervisor preparation
 
-Stop execution if:
+**Status: planned.**
 
-- Credentials are missing or invalid.
-- The API endpoint is unreachable.
-- TLS verification fails.
-- The API returns an error.
-- The configured node cannot be found.
+The target workflow may include:
 
-### 6.4 Current Implementation
+- Hypervisor configuration inspection.
+- Network bridge preparation.
+- Storage readiness checks.
+- Template availability checks.
+- Resource capacity checks.
+- Environment-specific prerequisite validation.
 
-The ProxmoxClient currently exposes read-only API operations for version and node retrieval. VM provisioning write operations are implemented separately through the virtualization module:
+TITAN does not currently implement complete automatic preparation of a fresh Proxmox installation.
 
-- Retrieve Proxmox version.
-- Retrieve cluster nodes.
-- Validate the configured node.
+The initial Proxmox installation and any required manual host-level preparation remain outside the implemented automated workflow.
 
-The `titan proxmox status` command exposes these checks.
+## 8. Phase 5 — Network discovery and configuration
 
-## 7. Phase 4 - Hypervisor Preparation
+**Status: partial.**
 
-### 7.1 Objectives
+TITAN provides OPNsense API access and selected network operations.
 
-Prepare Proxmox VE for automated infrastructure deployment.
+### 8.1 Network discovery
 
-### 7.2 Planned Operations
+Discover network-related OPNsense state:
 
-- Verify storage availability.
-- Verify network bridges.
-- Check virtualization resources.
-- Validate ISO and template availability.
-- Verify required permissions.
-- Prepare deployment resources.
+```bash
+titan opnsense network discover --config config/titan.yaml
+```
 
-### 7.3 Safety Requirements
+### 8.2 Network comparison
 
-- Never overwrite existing resources without an explicit policy.
-- Check resource availability before provisioning.
-- Report incompatible or missing resources.
-- Stop if the hypervisor is not ready.
+Compare the desired TITAN network configuration with live OPNsense state:
 
-### 7.4 Implementation Status
+```bash
+titan opnsense network plan --config config/titan.yaml
+```
 
-Planned. Automated hypervisor preparation is not yet implemented.
+This operation is read-only.
 
-## 8. Phase 5 - Network and Firewall Deployment
+### 8.3 VLAN planning
 
-### 8.1 Objectives
+Display missing VLANs without creating them:
 
-Create the network architecture and enforce segmentation policies.
+```bash
+titan opnsense network plan-vlans --config config/titan.yaml
+```
 
-### 8.2 Planned Network Segments
+### 8.4 VLAN creation
 
-| VLAN | Name | Subnet |
-|---|---|---|
-| 10 | MANAGEMENT | 10.20.10.0/24 |
-| 20 | DEVELOPMENT | 10.20.20.0/24 |
-| 30 | BUSINESS | 10.20.30.0/24 |
-| 40 | SERVERS | 10.20.40.0/24 |
-| 50 | DMZ | 10.20.51.0/24 |
-| 60 | MONITORING | 10.20.60.0/24 |
-| 70 | BACKUP | 10.20.70.0/24 |
-| 80 | GUEST | 10.20.80.0/24 |
+Plan or create missing VLANs:
 
-### 8.3 Operations
+```bash
+titan opnsense network create-vlans --config config/titan.yaml
+```
 
-**Implemented:**
+The command plans by default. Actual VLAN creation requires explicit authorization:
 
-- Connect to the OPNsense API with authenticated HTTPS requests.
-- Discover interfaces, interface assignments and existing VLANs.
-- Compare the live network inventory with the desired TITAN configuration.
-- Plan missing VLANs before applying changes.
-- Create missing VLANs through the OPNsense API.
-- Discover existing firewall rules.
-- Create TITAN-managed firewall rules.
-- Update TITAN-managed firewall rules.
-- Delete TITAN-managed firewall rules.
-- Apply pending firewall changes through an explicit CLI operation.
+```bash
+titan opnsense network create-vlans \
+  --config config/titan.yaml \
+  --apply
+```
 
-**Still planned:**
+The CLI requests confirmation before performing the operation.
 
-- Configure Proxmox network bridges and VLAN connectivity automatically.
-- Automate interface assignment changes.
-- Enforce and reconcile complete default-deny firewall policies.
-- Validate segmentation through end-to-end network tests.
+### 8.5 Firewall management
 
-### 8.4 Safety Requirements
+TITAN supports firewall rule discovery and CRUD operations for TITAN-managed rules.
 
-- Preserve management access during network changes.
-- Validate firewall rules before applying them.
-- Avoid exposing management interfaces to untrusted networks.
-- Stop if network configuration cannot be validated.
-- Require explicit authorization before firewall write operations.
-- Protect firewall rules not managed by TITAN.
-- Refuse ownership-sensitive operations when the firewall inventory is incomplete.
-- Keep firewall rule modifications separate from applying pending changes.
+Example discovery:
 
-### 8.5 Implementation Status
+```bash
+titan opnsense firewall discover --config config/titan.yaml
+```
 
-Partially implemented. OPNsense API access, network discovery, VLAN planning, VLAN provisioning and firewall rule CRUD for TITAN-managed rules are available.
+Firewall write operations use dry-run by default.
 
-Firewall write operations use dry-run by default through the CLI and require explicit confirmation through `--apply`.
+Creation example:
 
-Rules created by TITAN are marked with the `[TITAN]` description prefix. Provider-side ownership checks protect rules that are not managed by TITAN.
+```bash
+titan opnsense firewall create \
+  --spec config/firewall/example.yaml \
+  --config config/titan.yaml
+```
 
-Applying pending firewall changes is a separate operation and is not performed automatically after CRUD operations.
+Execution requires explicit authorization:
 
-Automated firewall policy enforcement, full network reconciliation and end-to-end segmentation validation remain planned.
+```bash
+titan opnsense firewall create \
+  --spec config/firewall/example.yaml \
+  --config config/titan.yaml \
+  --apply
+```
 
-## 9. Phase 6 - Virtual Machine Provisioning
+Updates and deletions follow the same explicit-authorization principle.
 
-### 9.1 Objectives
+Firewall rules managed by TITAN are identified by the `[TITAN]` description prefix. Ownership checks prevent TITAN from modifying or deleting rules that it does not manage.
 
-Provision the virtual machines required by the target infrastructure.
+Applying pending firewall changes is a separate operation:
 
-### 9.2 Implemented and Planned Operations
+```bash
+titan opnsense firewall apply \
+  --config config/titan.yaml \
+  --apply
+```
 
-**Implemented:**
+Complete firewall policy reconciliation, automatic segmentation enforcement and end-to-end connectivity validation remain planned.
 
-- Validate VM specifications and Proxmox prerequisites without changes.
-- Clone a full VM from an existing Proxmox template.
-- Configure VM name, CPU, memory and network bridge/VLAN.
-- Configure Cloud-Init user, SSH key, IP mode and optional DNS servers.
-- Grow the primary disk when the requested size exceeds its current size.
-- Wait for asynchronous Proxmox tasks and verify the resulting configuration.
-- Keep the provisioned VM stopped for an explicit, separate start decision.
+## 9. Phase 6 — Virtual machine provisioning
 
-**Still planned:**
+**Status: implemented for template-based provisioning.**
 
-- Automatically prepare the Proxmox hypervisor and create required templates.
-- Manage the complete VM lifecycle, including start, stop, update and deletion.
-- Verify guest operating system readiness and end-to-end network connectivity.
+TITAN supports VM preflight checks and provisioning from an existing Proxmox template.
 
-### 9.3 Safety Requirements
+Example VM specification:
 
-- Check VM identifier availability.
-- Check storage and resource capacity.
-- Avoid duplicate resource creation.
-- Verify the result of each provisioning operation.
+```yaml
+vmid: 200
+name: debian-server
+template_vmid: 9000
+cores: 2
+memory_mb: 2048
+disk_gb: 20
+storage: local-lvm
+bridge: vmbr1
+ciuser: titanadmin
+ssh_public_key: REPLACE_WITH_YOUR_SSH_PUBLIC_KEY
+vlan_id: 40
+ip_mode: dhcp
+```
 
-### 9.4 Implementation Status
+The example file is located at:
 
-Partially implemented. TITAN supports VM preflight, template cloning, resource and network configuration, Cloud-Init, disk expansion and post-provisioning verification. The VM remains stopped after provisioning. Automated hypervisor preparation and full VM lifecycle management remain planned.
+```text
+config/vms/debian-server.example.yaml
+```
 
-## 10. Phase 7 - Identity and Infrastructure Services
+### 9.1 Preflight checks
 
-### 10.1 Objectives
+Validate provisioning prerequisites:
 
-Deploy the services required by the enterprise environment.
+```bash
+titan vm preflight \
+  --spec config/vms/debian-server.example.yaml \
+  --config config/titan.yaml
+```
 
-### 10.2 Planned Services
+### 9.2 Provisioning
 
-- Directory services using Samba Active Directory.
-- DNS.
-- DHCP where required.
-- Internal infrastructure services.
-- Application and server workloads.
+Provision the VM:
 
-### 10.3 Planned Operations
+```bash
+titan vm provision \
+  --spec config/vms/debian-server.example.yaml \
+  --config config/titan.yaml
+```
 
-- Provision the required virtual machines.
-- Install and configure services.
-- Configure network dependencies.
-- Verify service availability.
-- Validate service-to-service communication.
+The provisioning workflow includes:
 
-### 10.4 Implementation Status
+- VM specification validation.
+- Proxmox template cloning.
+- CPU and memory configuration.
+- Network bridge and VLAN configuration.
+- Cloud-Init user and SSH key configuration.
+- IP configuration.
+- Disk expansion.
+- Asynchronous Proxmox task handling.
+- Post-provisioning verification.
 
-Planned. Service deployment and identity orchestration are not yet implemented.
+The provisioning workflow uses an existing template. It does not automatically install Proxmox, build every required template or deploy the complete infrastructure.
 
-## 11. Phase 8 - VPN Deployment
+The implemented workflow leaves the provisioned VM stopped.
 
-### 11.1 Objectives
+Full VM lifecycle management and automatic environment preparation remain planned.
 
-Provide secure remote access to authorized users and administrators.
+## 10. Phase 7 — Identity services
 
-### 11.2 Planned Operations
+**Status: planned.**
 
-- Configure WireGuard.
-- Define VPN network parameters.
-- Configure peer identities.
-- Apply firewall access policies.
-- Verify tunnel establishment.
-- Test access to authorized network segments.
+The target architecture includes identity and directory services.
 
-### 11.3 Security Requirements
+Potential future capabilities include:
 
-- Protect private keys.
-- Restrict access according to least privilege.
-- Never expose private keys in logs.
-- Validate VPN routing and firewall policies.
+- Directory service deployment.
+- Domain configuration.
+- User and group management.
+- Centralized authentication.
+- Integration with infrastructure services.
 
-### 11.4 Implementation Status
+No complete identity deployment workflow is currently implemented.
 
-Planned. Automated VPN deployment is not yet implemented.
+## 11. Phase 8 — VPN and remote access
 
-## 12. Phase 9 - Monitoring and Logging
+**Status: planned.**
 
-### 12.1 Objectives
+The target architecture includes remote access through VPN services, with WireGuard as a planned integration.
 
-Provide visibility into infrastructure health and deployment operations.
+Potential future capabilities include:
 
-### 12.2 Planned Operations
+- VPN service deployment.
+- Peer configuration.
+- Network routing integration.
+- Access control.
+- Connectivity validation.
 
-- Deploy monitoring components.
-- Configure infrastructure health checks.
-- Centralize relevant logs.
-- Monitor critical services.
-- Validate monitoring availability.
+No complete automated VPN deployment workflow is currently implemented.
 
-### 12.3 Implementation Status
+## 12. Phase 9 — Monitoring and logging
 
-Planned. Monitoring and logging orchestration are not yet implemented.
+**Status: planned.**
 
-## 13. Phase 10 - Backup and Recovery
+The target architecture includes infrastructure monitoring and centralized logging.
 
-### 13.1 Objectives
+Potential future capabilities include:
 
-Protect infrastructure configuration and data against failures.
+- Host and VM monitoring.
+- Service availability checks.
+- Resource monitoring.
+- Centralized log collection.
+- Alerting and operational visibility.
 
-### 13.2 Planned Operations
+No complete monitoring deployment workflow is currently implemented.
 
-- Define backup policies.
-- Configure backup storage.
-- Schedule backup jobs.
-- Verify backup completion.
-- Document restoration procedures.
-- Test recovery operations.
+## 13. Phase 10 — Backup and recovery
 
-### 13.3 Safety Requirements
+**Status: planned.**
 
-A backup must not be considered valid until its completion has been verified. Recovery procedures must be tested independently.
+The target architecture includes backup and recovery capabilities.
 
-### 13.4 Implementation Status
+Potential future capabilities include:
 
-Planned. Automated backup and recovery are not yet implemented.
+- Backup policy configuration.
+- Scheduled backups.
+- Backup integrity checks.
+- Recovery workflows.
+- Restoration validation.
 
-## 14. Phase 11 - Final Validation
+No complete automated backup and recovery workflow is currently implemented.
 
-### 14.1 Objectives
+## 14. Phase 11 — Final validation
 
-Verify that the deployed infrastructure matches the requested configuration.
+**Status: planned.**
 
-### 14.2 Planned Validation Checks
+The target final validation phase should verify:
 
-- Hypervisor availability.
-- VM state.
-- Network connectivity.
-- VLAN segmentation.
-- Firewall policy enforcement.
-- Identity service availability.
-- VPN connectivity.
-- Monitoring availability.
-- Backup status.
+- Infrastructure availability.
+- Network configuration consistency.
+- Firewall policy correctness.
+- VM provisioning state.
+- Service availability.
+- Remote access.
+- Backup readiness.
 
-### 14.3 Deployment Report
+A complete end-to-end infrastructure validation workflow is not currently implemented.
 
-The final report should include:
+## 15. Error handling and operational safety
 
-- Deployment status.
-- Completed phases.
-- Failed or skipped operations.
-- Created resources.
-- Validation results.
-- Relevant logs and error details.
+TITAN uses explicit checks and controlled operations to reduce the risk of unintended infrastructure changes.
 
-## 15. Error Handling and Recovery
+Current safeguards include:
 
-TITAN must distinguish between recoverable and blocking errors.
+- Configuration validation before dependent operations.
+- API connection and response error handling.
+- TLS certificate verification.
+- Custom CA support.
+- VM provisioning preflight checks.
+- Dry-run defaults for firewall write operations.
+- Explicit authorization and confirmation for firewall changes.
+- Ownership checks for TITAN-managed firewall rules.
+- Separate application of pending firewall changes.
 
-### 15.1 Recoverable Errors
+These safeguards apply to the implemented operations. They do not constitute a complete transaction, rollback or recovery framework.
 
-A recoverable error may be retried when the operation is safe to repeat and the retry policy explicitly allows it.
-
-### 15.2 Blocking Errors
-
-A blocking error must stop the deployment workflow.
-
-Examples include:
-
-- Invalid configuration.
-- Missing credentials.
-- Failed TLS verification.
-- Unreachable infrastructure.
-- Insufficient resources.
-- Failed network validation.
-- Unexpected API responses.
-
-### 15.3 Partial Deployment
-
-When a failure occurs after resources have been created:
-
-- Stop subsequent deployment phases.
-- Record completed operations.
-- Report resources already created.
-- Preserve diagnostic information.
-- Avoid automatic destructive rollback unless explicitly designed and validated for the affected operation.
-
-## 16. Security Requirements
-
-All deployment phases must follow these requirements:
-
-- Use secure authentication mechanisms.
-- Keep secrets outside configuration files committed to Git.
-- Enforce TLS verification.
-- Apply least-privilege access.
-- Validate inputs before executing operations.
-- Avoid exposing credentials in logs or terminal output.
-- Record relevant deployment events.
-- Protect management access during network changes.
-
-## 17. Current Implementation Status
+## 16. Current implementation summary
 
 | Capability | Status |
 |---|---|
-| CLI initialization | Implemented |
-| YAML configuration loading | Implemented |
-| Pydantic validation | Implemented |
-| Proxmox API connection | Implemented |
-| Proxmox version retrieval | Implemented |
-| Proxmox node retrieval | Implemented |
-| Hypervisor preparation | Planned |
-| OPNsense API access and network discovery | Implemented |
-| OPNsense VLAN planning and provisioning | Implemented |
-| OPNsense firewall rule discovery | Implemented |
-| TITAN-managed firewall rule CRUD | Implemented |
-| Explicit OPNsense firewall apply operation | Implemented |
-| Firewall policy enforcement and reconciliation | Planned |
+| Local configuration initialization | Implemented |
+| YAML configuration validation | Implemented |
+| Proxmox API connectivity checks | Implemented |
+| Proxmox inventory retrieval | Implemented |
+| OPNsense API communication | Implemented |
+| OPNsense network discovery | Implemented |
+| Network comparison and VLAN planning | Implemented |
+| VLAN creation through OPNsense API | Implemented |
+| Firewall rule discovery | Implemented |
+| TITAN-managed firewall CRUD | Implemented |
+| Explicit firewall apply operation | Implemented |
+| VM provisioning preflight | Implemented |
 | VM provisioning from templates | Implemented |
-| Full VM lifecycle management | Planned |
-| Identity services | Planned |
+| Fresh hypervisor preparation | Planned |
+| Global infrastructure orchestration | Planned |
+| Complete firewall policy reconciliation | Planned |
+| Identity services deployment | Planned |
 | VPN deployment | Planned |
-| Monitoring and logging | Planned |
-| Backup and recovery | Planned |
-| End-to-end orchestration | Planned |
+| Monitoring deployment | Planned |
+| Backup and recovery automation | Planned |
+| End-to-end infrastructure validation | Planned |
 
-## 18. Related Documentation
+## 17. Related documentation
 
 - [Architecture Overview](overview.md)
 - [Component Architecture](components.md)
+- [IP Addressing Plan](../network/ip-addressing-plan.md)

@@ -123,7 +123,7 @@ architecture:
 - Subnet: 10.20.99.0/24
 - OPNsense gateway: 10.20.99.1
 
-WireGuard remote access uses its own routed network, not VLAN 99:
+WireGuard remote access uses its own routed network, not VLAN 99. The DMZ VLAN uses 10.20.51.0/24 specifically to avoid overlapping with the WireGuard network at 10.20.50.0/24:
 
 - Subnet: 10.20.50.0/24
 - Current WireGuard interface address: 10.20.50.1
@@ -135,7 +135,7 @@ they do not imply that all peer or firewall settings are deployed.
 
 ## 8. TITAN provisioning rules
 
-TITAN VM provisioning must follow these rules:
+The following rules define the target addressing policy for TITAN VM provisioning. They describe the intended deployment conventions and do not imply automatic classification of every VM by its VLAN:
 
 1. Client VMs use DHCP by default.
 2. Server and service VMs use static addressing.

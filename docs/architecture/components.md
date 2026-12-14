@@ -1,434 +1,329 @@
 # TITAN — Component Architecture
 
-## 1. Purpose
+## 1. Introduction
 
-This document describes the internal software architecture of TITAN (Total Infrastructure Transformation and Automation Network).
+TITAN is organized into modular components designed to separate command-line interaction, configuration management, infrastructure providers and functional infrastructure operations.
 
-It defines the responsibilities, boundaries, dependencies and current implementation status of each major software component.
+This document describes the current software structure and distinguishes implemented capabilities from planned components.
 
-The architecture distinguishes between implemented components, scaffolded packages and planned capabilities.
+## 2. Component overview
 
-## 2. Component Overview
+The application is organized around the following components:
 
-TITAN follows a modular architecture composed of five main layers:
+| Component | Location | Responsibility | Status |
+|---|---|---|---|
+| CLI | `titan/cli/` | Command-line interface and command dispatch | Implemented |
+| Core | `titan/core/` | Configuration loading, models and validation | Implemented |
+| Proxmox provider | `titan/providers/proxmox/` | Proxmox API communication | Implemented |
+| OPNsense provider | `titan/providers/opnsense/` | OPNsense API communication and operations | Partial |
+| Orchestrator | `titan/orchestrator/` | Cross-module workflow coordination | Scaffolded |
+| Network module | `titan/modules/network/` | Network discovery, planning and VLAN operations | Partial |
+| Virtualization module | `titan/modules/virtualization/` | VM preflight and provisioning | Partial |
+| Identity module | `titan/modules/identity/` | Identity and directory services | Planned |
+| VPN module | `titan/modules/vpn/` | VPN deployment and management | Planned |
+| Monitoring module | `titan/modules/monitoring/` | Monitoring and centralized logging | Planned |
+| Backup module | `titan/modules/backup/` | Backup and recovery workflows | Planned |
+| Security | `titan/security/` | Shared security capabilities | Scaffolded |
+| Validation | `titan/validation/` | Additional validation capabilities | Scaffolded |
 
-- CLI Layer: user interaction and command execution.
-- Core Layer: configuration loading and validation.
-- Provider Layer: communication with infrastructure platforms.
-- Orchestration Layer: coordination of infrastructure operations.
-- Functional Modules: infrastructure capabilities such as networking, virtualization, identity, VPN, monitoring and backup.
+The status describes the current implementation, not the intended final architecture.
 
-Security and validation packages provide additional foundations for future capabilities.
+## 3. Command-line interface
 
-### 2.1 Current Component Structure
+The CLI is implemented with Typer and provides the main interface for operating TITAN.
 
-| Component | Package | Status |
-|---|---|---|
-| Command-line interface | `titan.cli` | Implemented |
-| Configuration management | `titan.core` | Implemented |
-| Proxmox provider | `titan.providers.proxmox` | Partial (API diagnostics and VM provisioning) |
-| OPNsense provider | `titan.providers.opnsense` | Partially implemented |
-| Orchestrator | `titan.orchestrator` | Scaffolded |
-| Network module | `titan.modules.network` | Partially implemented |
-| Virtualization module | `titan.modules.virtualization` | Partially implemented |
-| Identity module | `titan.modules.identity` | Scaffolded |
-| VPN module | `titan.modules.vpn` | Scaffolded |
-| Monitoring module | `titan.modules.monitoring` | Scaffolded |
-| Backup module | `titan.modules.backup` | Scaffolded |
-| Security package | `titan.security` | Scaffolded |
-| Validation package | `titan.validation` | Scaffolded |
+### 3.1 General commands
 
-## 3. CLI Layer
-
-**Package:** `titan.cli`
-
-**Main file:** `titan/cli/main.py`
-
-The CLI is the main user-facing interface of TITAN. It is built with Typer and uses Rich for terminal output.
-
-### 3.1 Implemented Commands
-
-| Command | Responsibility |
+| Command | Description |
 |---|---|
-| `titan version` | Display the application version |
-| `titan init` | Create a local configuration from the example file |
-| `titan validate` | Load and validate the TITAN configuration |
-| `titan proxmox status` | Check Proxmox API connectivity and cluster information |
-| `titan opnsense firewall discover` | Discover and inspect OPNsense firewall rules |
-| `titan opnsense firewall create` | Plan or create a TITAN-managed firewall rule |
-| `titan opnsense firewall update` | Plan or update a TITAN-managed firewall rule |
-| `titan opnsense firewall delete` | Plan or delete a TITAN-managed firewall rule |
-| `titan opnsense firewall apply` | Apply pending firewall changes on OPNsense |
+| `titan version` | Display the application version. |
+| `titan init` | Initialize a local configuration file. |
+| `titan validate` | Validate the TITAN configuration. |
 
-### 3.2 Responsibilities
+### 3.2 Proxmox commands
 
-The CLI is responsible for:
-
-- Parsing command-line arguments and options.
-- Loading configuration when required.
-- Retrieving credentials from environment variables.
-- Calling the relevant core and provider components.
-- Displaying results and errors.
-- Returning non-zero exit codes when operations fail.
-
-The CLI does not directly implement infrastructure provisioning.
-
-### 3.3 Proxmox Status Workflow
-
-The `titan proxmox status` command:
-
-1. Reads the Proxmox API token ID and secret from environment variables.
-2. Loads and validates the TITAN configuration.
-3. Creates a Proxmox client.
-4. Retrieves Proxmox version information.
-5. Retrieves the cluster node list.
-6. Verifies that the configured node exists.
-7. Displays the connection status and node information.
-
-This command performs read-only operations.
-
-### 3.4 OPNsense Firewall Workflow
-
-The `titan opnsense firewall` command group provides firewall rule discovery and controlled write operations.
-
-The available operations are:
-
-- Discover existing firewall rules.
-- Create a TITAN-managed firewall rule.
-- Update a TITAN-managed firewall rule.
-- Delete a TITAN-managed firewall rule.
-- Apply pending firewall changes.
-
-Firewall write operations use dry-run by default. The `--apply` option explicitly authorizes execution, and the CLI requests confirmation before performing the operation.
-
-Rules created by TITAN are identified through the `[TITAN]` description prefix.
-
-Before updating or deleting a rule, the provider checks that the firewall inventory is complete, verifies that the requested rule exists and checks its ownership marker.
-
-Rules not managed by TITAN are protected from modification and deletion.
-
-Applying pending firewall changes is a separate operation. CRUD operations do not automatically reload the firewall configuration.
-
-## 4. Core Layer
-
-**Package:** `titan.core`
-
-**Main file:** `titan/core/config.py`
-
-The Core Layer centralizes configuration models and configuration loading.
-
-It uses Pydantic for data validation and PyYAML for YAML parsing.
-
-### 4.1 Configuration Models
-
-| Model | Responsibility |
+| Command | Description |
 |---|---|
-| `ProjectConfig` | Project name and environment |
-| `ProxmoxConfig` | Proxmox endpoint, node, storage, bridges and TLS settings |
-| `VLANConfig` | VLAN identifier, name, subnet and purpose |
-| `NetworkConfig` | Network policy and VLAN definitions |
-| `TITANConfig` | Root configuration model |
+| `titan proxmox status` | Check Proxmox API connectivity and cluster information. |
+| `titan proxmox inventory` | Retrieve Proxmox infrastructure inventory. |
 
-### 4.2 Validation Rules
+The Proxmox status and inventory operations are diagnostic/read-oriented operations.
 
-The current configuration layer enforces:
+### 3.3 Virtualization commands
 
-- Rejection of unknown configuration fields.
-- HTTPS-only Proxmox endpoints.
-- VLAN identifiers between 1 and 4094.
-- Unique VLAN identifiers.
-- Unique VLAN names.
-- Non-overlapping VLAN subnets.
-- Resolution of relative custom CA certificate paths.
-- Existence of configured custom CA certificate files.
-
-### 4.3 Configuration Loading
-
-The `load_config()` function:
-
-1. Expands the configuration path.
-2. Resolves it to an absolute path.
-3. Checks that the file exists.
-4. Parses the YAML document.
-5. Checks that the root object is a mapping.
-6. Resolves and verifies the custom CA certificate path when configured.
-7. Validates the resulting data with `TITANConfig`.
-
-The function returns a validated `TITANConfig` instance.
-
-## 5. Provider Layer
-
-**Package:** `titan.providers`
-
-Providers encapsulate communication with external infrastructure platforms.
-
-They isolate platform-specific API interactions from the CLI and future orchestration logic.
-
-### 5.1 Proxmox Provider
-
-**Package:** `titan.providers.proxmox`
-
-**Main file:** `titan/providers/proxmox/client.py`
-
-**Status:** Partially implemented.
-
-The Proxmox provider currently exposes the `ProxmoxClient` class.
-
-#### Responsibilities
-
-- Establish HTTPS communication with the Proxmox VE REST API.
-- Authenticate using Proxmox API tokens.
-- Configure TLS certificate verification.
-- Support a custom CA certificate.
-- Apply request timeouts.
-- Retrieve Proxmox version information.
-- Retrieve cluster node information.
-- Normalize communication and API errors.
-
-#### Authentication
-
-The client uses the Proxmox API token authentication header.
-
-Credentials are supplied by the CLI through these environment variables:
-
-- `TITAN_PROXMOX_TOKEN_ID`
-- `TITAN_PROXMOX_TOKEN_SECRET`
-
-The client rejects empty credentials and credentials containing surrounding whitespace.
-
-#### TLS Security
-
-TLS verification is enabled by default through the configuration.
-
-A custom CA certificate can be supplied. A custom CA certificate cannot be used when TLS verification is disabled.
-
-#### Current API Operations
-
-| Method | API endpoint | Operation |
-|---|---|---|
-| `get_version()` | `/version` | Retrieve Proxmox VE version |
-| `get_nodes()` | `/nodes` | Retrieve cluster nodes |
-
-The ProxmoxClient API methods documented above are read-only. VM provisioning write operations are implemented separately through the virtualization module and its Proxmox provisioner. General-purpose resource management and full VM lifecycle operations remain planned.
-
-### 5.2 Proxmox Error Handling
-
-The provider defines a dedicated exception hierarchy:
-
-| Exception | Responsibility |
+| Command | Description |
 |---|---|
-| `ProxmoxError` | Base provider exception |
-| `ProxmoxConnectionError` | Connection failures |
-| `ProxmoxTLSError` | TLS verification or negotiation failures |
-| `ProxmoxTimeoutError` | Request timeout failures |
-| `ProxmoxAPIError` | HTTP errors and invalid API responses |
+| `titan vm preflight --spec PATH` | Check prerequisites for a VM provisioning specification. |
+| `titan vm provision --spec PATH` | Provision a VM from a Proxmox template. |
 
-This separation allows higher layers to handle provider failures consistently.
+VM operations accept a specification file describing the requested virtual machine.
 
-### 5.3 OPNsense Provider
+### 3.4 OPNsense commands
 
-**Package:** `titan.providers.opnsense`
+Network operations:
 
-**Status:** Partially implemented.
+| Command | Description |
+|---|---|
+| `titan opnsense config` | Inspect OPNsense configuration information. |
+| `titan opnsense get` | Retrieve information through the OPNsense API. |
+| `titan opnsense network discover` | Discover network-related OPNsense state. |
+| `titan opnsense network plan` | Compare desired network configuration with live state. |
+| `titan opnsense network plan-vlans` | Plan missing VLANs without applying changes. |
+| `titan opnsense network create-vlans` | Plan or create missing VLANs. |
 
-The provider includes an authenticated API client with TLS verification and custom CA certificate support.
+Firewall operations:
 
-Implemented responsibilities include:
+| Command | Description |
+|---|---|
+| `titan opnsense firewall discover` | Discover firewall rules. |
+| `titan opnsense firewall create --spec PATH` | Plan or create a TITAN-managed firewall rule. |
+| `titan opnsense firewall update UUID --spec PATH` | Plan or update a TITAN-managed firewall rule. |
+| `titan opnsense firewall delete UUID` | Plan or delete a TITAN-managed firewall rule. |
+| `titan opnsense firewall apply` | Explicitly apply pending firewall changes. |
 
-- API communication and error handling.
-- Interface, assignment and VLAN discovery.
-- Firewall rule discovery through the search endpoint.
-- Firewall rule creation for TITAN-managed rules.
-- Firewall rule modification for TITAN-managed rules.
-- Firewall rule deletion for TITAN-managed rules.
+Configuration-dependent commands accept `--config` or `-c`.
+
+Firewall write operations use dry-run by default. The `--apply` option explicitly authorizes execution and requires CLI confirmation.
+
+VLAN creation also requires `--apply` and explicit confirmation. The `plan-vlans` and `plan` commands are read-only.
+
+## 4. Core component
+
+Location: `titan/core/`
+
+The core component provides shared application configuration and validation.
+
+Current responsibilities include:
+
+- Loading YAML configuration files.
+- Validating configuration through Pydantic models.
+- Validating network-related parameters.
+- Checking VLAN identifiers, names and subnet constraints.
+- Resolving configured certificate paths.
+- Checking configured certificate file availability.
+
+The core configuration models include the project, Proxmox, network and VLAN configuration structures.
+
+The example configuration is provided in `config/titan.example.yaml`.
+
+## 5. Infrastructure providers
+
+Providers isolate communication with external infrastructure platforms from the functional modules.
+
+### 5.1 Proxmox provider
+
+Location: `titan/providers/proxmox/`
+
+The Proxmox provider implements the API client used to communicate with Proxmox VE.
+
+Implemented capabilities include:
+
+- Authenticated API communication.
+- TLS certificate verification.
+- Custom CA certificate support.
+- API version retrieval.
+- Cluster node retrieval.
+- Connection timeout handling.
+- API error handling.
+
+The provider supplies the API access used by the virtualization module.
+
+VM provisioning workflows belong to the virtualization module and should not be confused with the responsibilities of the API client.
+
+### 5.2 OPNsense provider
+
+Location: `titan/providers/opnsense/`
+
+The OPNsense provider implements API communication and firewall/network operations.
+
+Implemented capabilities include:
+
+- API authentication.
+- HTTPS communication.
+- TLS certificate verification.
+- Custom CA certificate support.
+- Interface discovery.
+- Interface assignment discovery.
+- VLAN discovery.
+- Firewall rule discovery.
+- Creation of TITAN-managed firewall rules.
+- Modification of TITAN-managed firewall rules.
+- Deletion of TITAN-managed firewall rules.
 - Explicit application of pending firewall changes.
-- Network inventory and VLAN planning support.
-- Creation of missing VLANs through the API.
+- Read-only network comparison.
+- VLAN planning.
+- Creation of missing VLANs.
 
-#### Firewall Rule Ownership and Safety
+#### Firewall ownership and safety
 
-Rules created by TITAN are identified by the `[TITAN]` prefix in their description.
+TITAN-managed firewall rules are identified by the `[TITAN]` description prefix.
 
-The provider performs ownership checks before modifying or deleting firewall rules.
+Before modifying or deleting a rule, the provider checks that the rule is managed by TITAN.
 
-Write operations require a complete firewall inventory and verification that the requested rule exists. Rules not marked as TITAN-managed are protected from modification and deletion.
+Rules not identified as TITAN-managed are protected from modification and deletion. An unclassified rule is not automatically considered managed.
 
-Unclassified rules are not automatically considered unmanaged or managed. The ownership marker is required.
+Firewall operations require a complete inventory and verification of the target rule before a write operation is performed.
 
-#### Firewall Write Workflow
+The CLI uses dry-run by default for firewall write operations. Actual execution requires `--apply` and explicit confirmation.
 
-Firewall write operations use dry-run by default through the CLI.
+Applying pending firewall changes is a separate operation. Firewall CRUD operations do not automatically apply or reload the firewall configuration.
 
-The `--apply` option explicitly authorizes execution and the CLI requests confirmation before performing the operation.
+Complete firewall policy reconciliation and end-to-end network segmentation enforcement are not implemented.
 
-After creating or updating a rule, the provider retrieves the rule again to verify the resulting description.
+## 6. Functional modules
 
-Deleting a rule requires an explicit successful API response.
+### 6.1 Network module
 
-Applying pending firewall changes is a separate operation and is not triggered automatically by CRUD operations.
+Location: `titan/modules/network/`
 
-Automated firewall policy enforcement, full policy reconciliation and end-to-end segmentation validation remain planned.
+The network module contains network-related operations.
 
-## 6. Orchestration Layer
+Current capabilities include:
 
-**Package:** `titan.orchestrator`
+- Comparing desired network configuration with discovered OPNsense state.
+- Planning missing VLANs.
+- Creating missing VLANs through the OPNsense provider.
 
-**Status:** Scaffolded.
+The module does not currently implement complete network policy reconciliation or end-to-end segmentation enforcement.
 
-The orchestration layer is intended to coordinate infrastructure operations across multiple providers and functional modules.
+**Status: partial.**
 
-Its future responsibilities include:
+### 6.2 Virtualization module
 
-- Reading validated infrastructure configuration.
-- Defining deployment order and dependencies.
-- Coordinating provider operations.
-- Managing execution results.
-- Handling blocking failures.
-- Supporting idempotent infrastructure operations.
+Location: `titan/modules/virtualization/`
 
-No orchestration engine is currently implemented.
+The virtualization module provides VM preflight and template-based provisioning workflows.
 
-## 7. Functional Modules
+Implemented provisioning capabilities include:
 
-**Package:** `titan.modules`
+- VM specification handling.
+- Prerequisite checks.
+- Proxmox template cloning.
+- CPU and memory configuration.
+- Network bridge and VLAN configuration.
+- Cloud-Init user and SSH key configuration.
+- IP configuration.
+- Disk expansion.
+- Asynchronous task handling.
+- Post-provisioning verification.
 
-Functional modules are intended to group infrastructure capabilities by responsibility.
+The implemented workflow provisions a VM from an existing template. It does not represent complete lifecycle management or automatic preparation of every possible Proxmox environment.
 
-The network module contains discovery, planning and provisioning logic. The virtualization module contains VM models, preflight checks and a template-based provisioning workflow. The identity, VPN, monitoring and backup modules currently provide their initial package structure.
+**Status: partial.**
 
-| Module | Package | Planned responsibility |
-|---|---|---|
-| Network | `titan.modules.network` | Network discovery, VLAN planning and provisioning; complete firewall policy automation remains planned |
-| Virtualization | `titan.modules.virtualization` | Template-based VM provisioning; full lifecycle planned |
-| Identity | `titan.modules.identity` | Directory services and identity management |
-| VPN | `titan.modules.vpn` | WireGuard deployment and configuration |
-| Monitoring | `titan.modules.monitoring` | Monitoring, metrics and centralized logging |
-| Backup | `titan.modules.backup` | Backup, retention and restoration |
+### 6.3 Identity module
 
-The network and virtualization modules are partially implemented. The identity, VPN, monitoring and backup modules remain architectural placeholders whose infrastructure operations are not yet implemented.
+Location: `titan/modules/identity/`
 
-## 8. Security and Validation Packages
+Intended responsibilities:
+
+- Directory services deployment.
+- Identity management.
+- Centralized authentication integration.
+
+**Status: planned.**
+
+### 6.4 VPN module
+
+Location: `titan/modules/vpn/`
+
+Intended responsibilities:
+
+- VPN deployment.
+- Remote access configuration.
+- WireGuard integration.
+
+**Status: planned.**
+
+### 6.5 Monitoring module
+
+Location: `titan/modules/monitoring/`
+
+Intended responsibilities:
+
+- Infrastructure monitoring.
+- Service health monitoring.
+- Centralized logging.
+
+**Status: planned.**
+
+### 6.6 Backup module
+
+Location: `titan/modules/backup/`
+
+Intended responsibilities:
+
+- Backup configuration.
+- Backup execution.
+- Recovery workflows.
+- Backup validation.
+
+**Status: planned.**
+
+## 7. Orchestration
+
+Location: `titan/orchestrator/`
+
+The orchestrator is intended to coordinate operations across infrastructure providers and functional modules.
+
+The target architecture includes:
+
+- Workflow planning.
+- Dependency management.
+- Ordered execution of infrastructure operations.
+- Error handling.
+- Coordination between modules.
+- Final deployment validation.
+
+**Status: scaffolded.**
+
+A global orchestration engine and complete cross-module deployment workflow are not implemented. Existing VM and OPNsense operations are exposed through their respective CLI and module workflows.
+
+## 8. Security and validation foundations
 
 ### 8.1 Security
 
-**Package:** `titan.security`
+Location: `titan/security/`
 
-**Status:** Scaffolded.
+The package is reserved for shared security-related functionality.
 
-This package is reserved for shared security-related functionality.
+Security controls currently implemented in other components include:
 
-Potential responsibilities include:
+- TLS verification for supported API clients.
+- Custom CA certificate support.
+- Environment-based API credentials.
+- Explicit authorization for sensitive write operations.
+- Ownership checks for TITAN-managed firewall rules.
 
-- Secret-handling utilities.
-- Security policy enforcement.
-- Secure defaults.
-- Credential protection.
-
-No dedicated security implementation currently exists in this package.
+The security package itself remains scaffolded. Its presence does not imply that a complete centralized security framework has been implemented.
 
 ### 8.2 Validation
 
-**Package:** `titan.validation`
+Location: `titan/validation/`
 
-**Status:** Scaffolded.
+The package is intended to contain additional validation capabilities.
 
-This package is reserved for validation logic that may be shared across infrastructure modules.
+Current configuration validation is implemented in `titan/core/`, using Pydantic models.
 
-Current configuration validation is implemented in `titan.core.config`.
+The validation package remains scaffolded.
 
-## 9. Component Communication
+## 9. Testing strategy
 
-The current implementation has direct interactions between the CLI, the Core Layer and the infrastructure providers.
+The project uses automated tests to validate implemented functionality.
 
-The future architecture will introduce orchestration between providers and functional modules.
+The test strategy includes:
 
-### 9.1 Current Communication Flow
+- Unit tests for configuration and validation.
+- Unit tests for provider behavior.
+- Tests for API response handling and error conditions.
+- Tests for network planning and firewall operations.
+- Tests for virtualization workflows.
+- CLI behavior and command validation.
 
-```mermaid
-flowchart TD
-    USER[Administrator] --> CLI[TITAN CLI]
-    CLI --> CORE[Core Configuration]
-    CLI --> PROX[Proxmox Provider]
-    CLI --> OPS[OPNsense Provider]
-    CORE --> CONFIG[YAML Configuration]
-    PROX --> API[Proxmox VE REST API]
-    OPS --> FW[OPNsense API]
-```
+Automated tests do not replace integration testing against real Proxmox and OPNsense infrastructure.
 
-### 9.2 Target Communication Flow
-
-The target architecture introduces an orchestration layer between the CLI, infrastructure providers and functional modules.
-
-```mermaid
-flowchart TD
-    USER[Administrator] --> CLI[TITAN CLI]
-    CLI --> CORE[Core Configuration]
-    CLI --> ORCH[Orchestration Layer]
-    ORCH --> PROX[Proxmox Provider]
-    ORCH --> OPS[OPNsense Provider]
-    ORCH --> NET[Network Module]
-    ORCH --> VM[Virtualization Module]
-    ORCH --> ID[Identity Module]
-    ORCH --> VPN[VPN Module]
-    ORCH --> MON[Monitoring Module]
-    ORCH --> BACK[Backup Module]
-    PROX --> PVE[Proxmox VE]
-    OPS --> FW[OPNsense Firewall]
-    NET --> FW
-    VM --> PVE
-```
-
-This diagram represents the intended architecture. It does not describe the current implementation.
-
-## 10. Testing Strategy
-
-TITAN uses pytest for automated testing.
-
-The current test suite covers:
-
-- Configuration loading and validation.
-- VLAN configuration constraints.
-- Custom CA certificate handling.
-- Proxmox CLI behavior.
-- Proxmox API client operations.
-- Authentication and error handling.
-- TLS verification and timeout handling.
-- OPNsense API client operations.
-- OPNsense firewall rule discovery.
-- Firewall rule specification validation.
-- Firewall rule creation, update and deletion.
-- Firewall ownership and inventory safety checks.
-- Firewall apply behavior.
-- OPNsense CLI firewall command behavior.
-- Network planning and virtualization-related functionality.
-
-The test suite includes automated unit tests covering the implemented configuration, provider, networking and virtualization-related functionality.
-
-Tests are organized under the `tests/unit/` directory.
-
-## 11. Implementation Roadmap
-
-The architecture will evolve incrementally.
-
-| Component | Current status | Next objective |
-|---|---|---|
-| CLI | Implemented | Extend command coverage |
-| Core configuration | Implemented | Extend infrastructure models |
-| Proxmox provider | Partial (diagnostics and VM provisioning) | Extend general-purpose resource management |
-| OPNsense provider | Partial (network operations and managed firewall CRUD) | Extend API coverage and policy reconciliation |
-| Orchestrator | Scaffolded | Implement execution engine |
-| Network module | Partial | Extend network reconciliation and firewall policy automation |
-| Virtualization module | Partial | Extend VM lifecycle management |
-| Identity module | Scaffolded | Deploy directory services |
-| VPN module | Scaffolded | Automate WireGuard |
-| Monitoring module | Scaffolded | Deploy monitoring and logging |
-| Backup module | Scaffolded | Implement backup and restoration |
-| Security package | Scaffolded | Centralize security utilities |
-| Validation package | Scaffolded | Add shared validation logic |
-
-Implementation priorities may change according to project constraints and integration dependencies.
-
-## 12. Related Documentation
+## 10. Related documentation
 
 - [Architecture Overview](overview.md)
 - [Deployment Workflow](deployment-workflow.md)
+- [IP Addressing Plan](../network/ip-addressing-plan.md)
